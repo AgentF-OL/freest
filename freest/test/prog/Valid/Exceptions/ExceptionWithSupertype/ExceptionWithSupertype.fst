@@ -1,3 +1,3 @@
-exception MyCustomException <- ArithmeticException
+exception #MyCustomException <- #ArithmeticException
 
-_ = print MyCustomException
+_ = print #MyCustomException

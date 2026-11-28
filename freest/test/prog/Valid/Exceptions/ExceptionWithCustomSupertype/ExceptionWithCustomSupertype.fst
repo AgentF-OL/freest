@@ -1,8 +1,8 @@
-exception MyCustomSuperException
-exception MyCustomException <- MyCustomSuperException
+exception #MyCustomSuperException
+exception #MyCustomException <- #MyCustomSuperException
 
-showExn : MyCustomSuperException -> ()
-showExn x@MyCustomException = print $ "Hello, " ++ show x ++ "!"
+showExn : #MyCustomSuperException -> ()
+showExn x@#MyCustomException = print $ "Hello, " ++ show x ++ "!"
 showExn x = print x
 
-_ = showExn MyCustomException
+_ = showExn #MyCustomException

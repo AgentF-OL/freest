@@ -1,19 +1,19 @@
-exception MyCustomException
+exception #MyCustomException
 
 _ =
   try
     try
       try
-        raise MyCustomException
+        raise #MyCustomException
       as _ in
         ()
       unless
-        MyCustomException -> print "Ground"; raise ArithmeticException
+        #MyCustomException -> print "Ground"; raise #ArithmeticException
     as _ in
       ()
     unless
-      ArithmeticException -> print "1st Floor"; raise
+      #ArithmeticException -> print "1st Floor"; raise
   as _ in
     ()
   unless
-    Exception -> print "2nd Floor"
+    #Exception -> print "2nd Floor"

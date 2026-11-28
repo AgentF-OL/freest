@@ -1,4 +1,4 @@
-exception MyCustomException
+exception #MyCustomException
 
 _ =
   try
@@ -6,14 +6,14 @@ _ =
       try
         "Ground"
       as floor in
-        print floor; (raise ArithmeticException : String)
+        print floor; (raise #ArithmeticException : String)
       unless
         "Underground"
     as floor in
       floor
     unless
-      ArithmeticException -> "1st Floor"
+      #ArithmeticException -> "1st Floor"
   as floor in
     print floor
   unless
-    ArithmeticException -> print "Underground"
+    #ArithmeticException -> print "Underground"

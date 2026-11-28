@@ -1,5 +1,5 @@
 _ =
   try
-    raise WhoAmIException
+    raise #WhoAmIException
   as _ in ()
   unless ()

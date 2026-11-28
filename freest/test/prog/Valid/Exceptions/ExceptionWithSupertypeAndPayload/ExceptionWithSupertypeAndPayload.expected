@@ -1,2 +1,2 @@
-MyCustomException
+#MyCustomException
 "I am also an ArithmeticException!"

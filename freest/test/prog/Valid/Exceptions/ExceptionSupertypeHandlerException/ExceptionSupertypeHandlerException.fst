@@ -1,7 +1,7 @@
-exception MyCustomException
+exception #MyCustomException
 
 _ =
   try
-    raise MyCustomException
+    raise #MyCustomException
   as _ in ()
-  unless Exception -> print "Failed successfully!"
+  unless #Exception -> print "Failed successfully!"

@@ -1,19 +1,19 @@
-exception MyCustomException
+exception #MyCustomException
 
 _ =
   try
     try
       try
-        raise ArithmeticException
+        raise #ArithmeticException
       as _ in
         ()
       unless
-        MyCustomException -> print "Wrong"
+        #MyCustomException -> print "Wrong"
     as _ in
       ()
     unless
-      MyCustomException -> print "Wrong"
+      #MyCustomException -> print "Wrong"
   as _ in
     ()
   unless
-    ArithmeticException -> print "Right"
+    #ArithmeticException -> print "Right"

@@ -1,3 +1,3 @@
-exception MyCustomException
+exception #MyCustomException
 
-_ = print MyCustomException
+_ = print #MyCustomException

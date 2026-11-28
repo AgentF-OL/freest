@@ -1,3 +1,3 @@
-exception MyCustomException
+exception #MyCustomException
 
-_ = raise MyCustomException
+_ = raise #MyCustomException

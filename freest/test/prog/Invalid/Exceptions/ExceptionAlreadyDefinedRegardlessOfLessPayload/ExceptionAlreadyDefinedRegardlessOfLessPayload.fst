@@ -1,2 +1,2 @@
-exception MyCustomException String
-exception MyCustomException
+exception #MyCustomException String
+exception #MyCustomException

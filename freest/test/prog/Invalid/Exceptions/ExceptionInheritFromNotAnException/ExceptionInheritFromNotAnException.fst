@@ -1,1 +1,1 @@
-exception MyCustomException <- Int
+exception #MyCustomException <- Int

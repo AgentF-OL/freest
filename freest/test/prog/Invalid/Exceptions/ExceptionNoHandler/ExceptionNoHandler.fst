@@ -1,16 +1,16 @@
-exception MyCustomException
-exception MyChildException <- MyCustomException
-exception MyUnrelatedException
+exception #MyCustomException
+exception #MyChildException <- #MyCustomException
+exception #MyUnrelatedException
 
 _ =
   try
     try
       try
-        raise MyCustomException
+        raise #MyCustomException
       as _ in ()
-      unless ArithmeticException -> ()
+      unless #ArithmeticException -> ()
     as _ in ()
-    unless MyUnrelatedException -> ()
+    unless #MyUnrelatedException -> ()
   as _ in ()
-  unless MyChildException -> ()
+  unless #MyChildException -> ()
       

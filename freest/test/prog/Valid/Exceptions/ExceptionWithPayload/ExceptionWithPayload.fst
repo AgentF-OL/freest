@@ -1,7 +1,7 @@
-exception MyCustomException String Int
+exception #MyCustomException String Int
 
-showExn : MyCustomException -> ()
-showExn x@(MyCustomException str n) = print x; print str; print n
+showExn : #MyCustomException -> ()
+showExn x@(#MyCustomException str n) = print x; print str; print n
 showExn x = print x
 
-_ = showExn $ MyCustomException "Hello, Exception!" 1
+_ = showExn $ #MyCustomException "Hello, Exception!" 1

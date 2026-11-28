@@ -1,8 +1,8 @@
-exception MyCustomException
-exception MyHandledException <- MyCustomException
+exception #MyCustomException
+exception #MyHandledException <- #MyCustomException
 
 _ =
   try
-    raise MyHandledException
+    raise #MyHandledException
   as _ in ()
-  unless MyCustomException -> print "Failed successfully!"
+  unless #MyCustomException -> print "Failed successfully!"
