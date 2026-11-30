@@ -1,5 +1,5 @@
-#MyWrapperException
+#MyWrapperException 1 "I am a wrapper!" (#MyCustomException -1)
 1
 "I am a wrapper!"
-#MyCustomException
+#MyCustomException -1
 -1
