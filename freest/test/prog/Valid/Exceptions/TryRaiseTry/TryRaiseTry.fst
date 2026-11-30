@@ -4,14 +4,14 @@ _ =
       try
         "Ground"
       as floor in
-        print floor; (raise : String)
+        print floor; (raise #Exception : String)
       unless
-        "Underground"
+        _ -> "Underground"
     as floor in
       floor
     unless
-      "1st Floor"
+      _ -> "1st Floor"
   as floor in
     print floor
   unless
-    print "Underground"
+    _ -> print "Underground"

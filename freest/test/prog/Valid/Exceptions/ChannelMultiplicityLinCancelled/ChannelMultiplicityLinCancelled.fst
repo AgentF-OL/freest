@@ -12,6 +12,6 @@ sumInts : Ints -> Maybe Int
 sumInts c =
   try receive c as (n, c) in
     Just $ sumInts' n c
-  unless Nothing
+  unless _ -> Nothing
 
 _ = forkWith (sendInts [1,2,4]) |> sumInts |> print

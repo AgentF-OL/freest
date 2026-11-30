@@ -4,4 +4,4 @@ _ =
   as res in
     x
   unless
-    3
+    _ -> 3

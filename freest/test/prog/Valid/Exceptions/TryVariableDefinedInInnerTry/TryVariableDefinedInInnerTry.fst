@@ -6,7 +6,7 @@ _ = print $
     as res in
       x + res
     unless
-      x
+      _ -> x
   as res in res
   unless
-    0
+    _ -> 0

@@ -12,6 +12,6 @@ sumInts c =
         n3 = receiveAndWait c
     in n1 + n2 + n3
   as res in Just res
-  unless Nothing
+  unless _ -> Nothing
 
 _ = forkWith (sendInts (1, 2, 4)) |> sumInts |> print

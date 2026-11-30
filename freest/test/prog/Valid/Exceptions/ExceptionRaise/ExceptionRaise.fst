@@ -4,4 +4,4 @@ _ =
   as _ in
     ()
   unless
-    print "Failed successfully!"
+    _ -> print "Failed successfully!"

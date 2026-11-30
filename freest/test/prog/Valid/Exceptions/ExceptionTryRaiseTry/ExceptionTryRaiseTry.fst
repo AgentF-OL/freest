@@ -8,7 +8,7 @@ _ =
       as floor in
         print floor; (raise #ArithmeticException : String)
       unless
-        "Underground"
+        _ -> "Underground"
     as floor in
       floor
     unless

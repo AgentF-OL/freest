@@ -2,16 +2,16 @@ _ =
   try
     try
       try
-        raise
+        raise #Exception
       as _ in
         ()
       unless
-        print "Ground"; raise
+        _ -> print "Ground"; raise #Exception
     as _ in
       ()
     unless
-      print "1st Floor"; raise
+      _ -> print "1st Floor"; raise #Exception
   as _ in
     ()
   unless
-    print "2nd Floor"
+    _ -> print "2nd Floor"

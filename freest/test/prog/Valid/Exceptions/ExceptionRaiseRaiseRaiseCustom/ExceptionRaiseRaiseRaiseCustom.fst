@@ -12,7 +12,7 @@ _ =
     as _ in
       ()
     unless
-      #ArithmeticException -> print "1st Floor"; raise
+      #ArithmeticException -> print "1st Floor"; raise #Exception
   as _ in
     ()
   unless

@@ -2,4 +2,4 @@ _ =
   try
     raise #WhoAmIException
   as _ in ()
-  unless ()
+  unless _ -> ()

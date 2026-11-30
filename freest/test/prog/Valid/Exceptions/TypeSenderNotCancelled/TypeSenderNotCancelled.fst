@@ -7,16 +7,16 @@ render c =
     try receive c as (x, c) in
       try receive c as (f, c) in
         try sendAndWait (f x) c as _ in ()
-        unless print "Failed to close channel"
-      unless print "Failed to receive render function"
-    unless print "Failed to receive value to render"
-  unless print "Failed to receive type of the value to render"
+        unless _ -> print "Failed to close channel"
+      unless _ -> print "Failed to receive render function"
+    unless _ -> print "Failed to receive value to render"
+  unless _ -> print "Failed to receive type of the value to render"
 
 charRenderer : Dual Render -> ()
 charRenderer c =
   let c = c |> sendType @Char |> send 'F' |> send showChar in
   try receiveAndClose c as str in print str
-  unless print "Failed to render string"
+  unless _ -> print "Failed to render string"
   where
     showChar : Char -1-> String
     showChar c = "My favourite char is " ++ show c

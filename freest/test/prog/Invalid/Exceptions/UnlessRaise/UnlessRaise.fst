@@ -1,7 +1,7 @@
 _ =
   try
-    raise
+    raise #Exception
   as _ in
     1
   unless
-    raise
+    _ -> raise #Exception

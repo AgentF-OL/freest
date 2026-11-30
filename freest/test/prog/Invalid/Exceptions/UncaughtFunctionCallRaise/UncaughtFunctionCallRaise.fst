@@ -1,5 +1,5 @@
 sumInts' : [Int] -> Int
-sumInts' [] = raise
+sumInts' [] = raise #Exception
 sumInts' (x::xs) = x + sumInts' xs
 
 sumInts : [Int] -> Int

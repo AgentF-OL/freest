@@ -8,6 +8,6 @@ receiveInt c =
   as n in
     Just n
   unless
-    Nothing
+    _ -> Nothing
 
 _ = forkWith (sendInt 42) |> receiveInt |> print

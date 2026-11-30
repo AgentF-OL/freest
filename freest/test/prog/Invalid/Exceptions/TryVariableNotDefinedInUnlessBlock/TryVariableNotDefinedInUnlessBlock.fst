@@ -1,7 +1,7 @@
 _ =
   try
-    let x = 1 in x; raise
+    let x = 1 in x; raise #Exception
   as res in
     res
   unless
-    x
+    _ -> x

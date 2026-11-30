@@ -11,10 +11,10 @@ sumInts c =
       try receiveAndWait c as n3 in
         n1 + n2 + n3
       unless
-        n1 + n2
+        _ -> n1 + n2
     unless
-      n1
+      _ -> n1
   unless
-    0
+    _ -> 0
 
 _ = forkWith (sendInts (1, 2, 4)) |> sumInts |> print

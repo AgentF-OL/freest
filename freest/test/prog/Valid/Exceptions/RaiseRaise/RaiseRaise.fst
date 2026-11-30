@@ -1,12 +1,12 @@
 _ =
   try
     try
-      raise
+      raise #Exception
     as _ in
       ()
     unless
-      print "Inside"; raise
+      _ -> print "Inside"; raise #Exception
   as _ in
     ()
   unless
-    print "Outside"
+    _ -> print "Outside"

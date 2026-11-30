@@ -1,7 +1,7 @@
 _ =
   try
-    raise
+    raise #Exception
   as _ in
     ()
   unless
-    print "Failed successfully!"
+    _ -> print "Failed successfully!"
