@@ -1,5 +1,3 @@
-exception #MyCustomException
-
 _ =
   try
     try
