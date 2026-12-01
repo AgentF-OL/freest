@@ -3,7 +3,7 @@ data ImAnException = Really | Believe Me
 
 _ =
   try
-    raise ImAnException
+    raise Really
   as _ in ()
   unless
     Really -> ()

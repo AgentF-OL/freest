@@ -12,5 +12,4 @@ _ =
     as _ in ()
     unless #MyUnrelatedException -> ()
   as _ in ()
-  unless #MyChildException -> ()
-      
+  unless #MyChildException -> ()      

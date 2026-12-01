@@ -2,7 +2,6 @@ exception #MyCustomException Int
 exception #NoCreativityException
 
 _ =
-  let (f : Int -1-> Bool) = (> 0) in
   try
     raise #MyCustomException 42
   as _ in f 0
@@ -10,3 +9,6 @@ _ =
     #MyCustomException n -> f n
     #NoCreativityException -> True -- linear variable f not consumed
     _ -> f (-1)
+  where
+    f : Int -1-> Bool
+    f = \n -1-> (n > 0)
