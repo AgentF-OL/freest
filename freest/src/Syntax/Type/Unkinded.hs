@@ -17,6 +17,7 @@ module Syntax.Type.Unkinded
   , pattern Dual
   , pattern TName
   , pattern DName
+  , pattern XName
   , pattern Var
   , pattern Abs
   , pattern App 
@@ -34,6 +35,7 @@ module Syntax.Type.Unkinded
   , pattern Tuple
   , pattern List
   , pattern Bool
+  , pattern Exception
   , pattern AppDName
   , pattern AppVar
   , T.smartApp
@@ -45,6 +47,7 @@ module Syntax.Type.Unkinded
   , T.isDual
   , T.isTName
   , T.isDName
+  , T.isXName
   , T.isMsg
   , T.isAppQuantS
   , T.isUnChoice
@@ -134,6 +137,10 @@ pattern DName :: Unkinded x => Span -> Identifier -> T.Type x
 pattern DName s i <- T.DName s _ i
   where DName s i = T.DName s void i
 
+pattern XName :: Unkinded x => Span -> Identifier -> T.Type x
+pattern XName s i <- T.XName s _ i
+  where XName s i = T.XName s void i
+
 pattern Var :: Unkinded x => Span -> Variable -> T.Type x
 pattern Var s a <- T.Var s _ _ a
   where Var s a = T.Var s void ObjLv a
@@ -209,6 +216,10 @@ pattern List s t <- T.List s _ _ t
 pattern Bool :: Unkinded x => Span -> T.Type x
 pattern Bool s <- T.Bool s _
   where Bool s = T.Bool s void
+
+pattern Exception :: Unkinded x => Span -> T.Type x
+pattern Exception s <- T.Exception s _
+  where Exception s = T.Exception s void
 
 fromVariable :: Unkinded x => Variable -> T.Type x
 fromVariable a = T.Var (varSpan a) void ObjLv a

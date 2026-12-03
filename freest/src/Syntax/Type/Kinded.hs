@@ -15,6 +15,7 @@ module Syntax.Type.Kinded
   , pattern Dual
   , pattern TName
   , pattern DName
+  , pattern XName
   , pattern Var
   , pattern Abs
   , pattern App 
@@ -33,6 +34,7 @@ module Syntax.Type.Kinded
   , pattern Tuple
   , pattern List
   , pattern Bool
+  , pattern Exception
   , pattern AppDName
   , pattern AppVar
   , T.fromVariable
@@ -44,6 +46,7 @@ module Syntax.Type.Kinded
   , T.isDual
   , T.isTName
   , T.isDName
+  , T.isXName
   , T.isMsg
   , T.isAppQuantS
   , T.isUnChoice
@@ -51,6 +54,7 @@ module Syntax.Type.Kinded
   , T.isAppLinChoice
   , T.isAppQuant
   , T.isAppDName
+  , toException
   , kindOf
   , isProper
   , smartApp
@@ -138,6 +142,10 @@ pattern TName s k i <- T.TName s k i
 pattern DName :: Span -> K.Kind -> Identifier -> KindedType
 pattern DName s k i <- T.DName s k i
   where DName s k i = T.DName s k i
+
+pattern XName :: Span -> K.Kind -> Identifier -> KindedType
+pattern XName s k i <- T.XName s k i
+  where XName s k i = T.XName s k i
 
 pattern Var :: Span -> K.Kind -> VarLv -> Variable -> KindedType
 pattern Var s k l a <- T.Var s k l a
@@ -271,6 +279,15 @@ pattern Bool :: Span -> KindedType
 pattern Bool s <- T.Bool s _
   where Bool s = DName s (K.ut s) (mkBoolId s)
 
+pattern Exception :: Span -> KindedType
+pattern Exception s <- T.Exception s _
+  where Exception s = T.Exception s (K.ut s)
+
+toException :: Span -> Either String Identifier -> KindedType
+toException s xoix = case xoix of
+  Left x -> XName s (K.ut s) (Identifier s x)
+  Right ix -> XName s (K.ut s) ix
+
 kindOf :: KindedType -> K.Kind
 kindOf = \case 
   T.Int _ k -> k
@@ -290,6 +307,7 @@ kindOf = \case
   T.App _ k _ _ -> k
   T.TName _ k _ -> k
   T.DName _ k _ -> k
+  T.XName _ k _ -> k
   T.Void _ k _ -> k
 
 isProper :: KindedType -> Bool

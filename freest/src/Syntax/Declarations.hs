@@ -16,6 +16,11 @@ boundary that the validator actually consults:
     and what no other context carries — datatype /kinds/ live in the 'KindCtx',
     so they are deliberately absent here.
 
+  * 'ExceptionDecls' - the hierarchy of exceptions recognized by a module.
+    Each exception name maps to its exception supertype and to all types
+    that constitute its payload (including the payload types of all its
+    exception supertypes).
+
 These types are phase-parameterised exactly like the rest of a module, so
 'Syntax.Module' embeds them rather than duplicating the declaration maps.
 -}
@@ -26,6 +31,7 @@ module Syntax.Declarations
   , DataConsDecls, KindedDataConsDecls
   , DataDecls(..), KindedDataDecls
   , emptyDataDecls
+  , ExceptionDecls, KindedExceptionDecls
   )
 where
 
@@ -114,3 +120,16 @@ instance Semigroup KindedDataDecls where
 
 instance Monoid KindedDataDecls where
   mempty = emptyDataDecls
+
+-- | Exception declarations, e.g.
+--
+--   > exception #ListIndexOutOfBoundsException Int
+--   > exception #FileNotFoundException <- #IOException String
+--
+-- are represented as
+--
+--   > fromList [(ListIndexOutOfBoundsException, (Exception, [Int]))
+--   >           (FileNotFoundException, (IOException, [String]))]
+type ExceptionDecls p = DeclAssocs p Identifier (Identifier, [T.Type p])
+
+type KindedExceptionDecls = ExceptionDecls Kinded

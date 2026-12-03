@@ -46,6 +46,7 @@ data Value
   | VFloat Double
   | VChar Char
   | VCons String [Value]
+  | VException String [Value]
   | VClosure [Maybe Value] [Clause] ValueCtx
   | VBuiltin (Value -> Value)
   | VIO (IO Value)
@@ -59,19 +60,20 @@ data Value
 -- | A plain debugging representation. Program output goes through the
 -- 'Unparse' instance instead.
 instance Show Value where
-  show (VInt n)         = show n
-  show (VFloat n)       = show n
-  show (VChar c)        = show c
-  show (VCons str vals) = unwords (str : map show vals)
-  show (VClosure {})    = "<closure>"
-  show (VBuiltin _)     = "<builtin>"
-  show (VIO _)          = "<IO>"
-  show (VHandle _)      = "<handle>"
-  show (VLabel str)     = "<label : " ++ str ++ ">"
-  show VFork            = "<fork>"
-  show (VChan _)        = "<channel>"
-  show VZap             = "<zap>"
-  show (VPack _ vals)   = "<package " ++ show vals ++ ">"
+  show (VInt n)            = show n
+  show (VFloat n)          = show n
+  show (VChar c)           = show c
+  show (VCons str vals)    = unwords (str : map show vals)
+  show (VException x vals) = unwords (("#" ++ x) : map show vals)
+  show (VClosure {})       = "<closure>"
+  show (VBuiltin _)        = "<builtin>"
+  show (VIO _)             = "<IO>"
+  show (VHandle _)         = "<handle>"
+  show (VLabel str)        = "<label : " ++ str ++ ">"
+  show VFork               = "<fork>"
+  show (VChan _)           = "<channel>"
+  show VZap                = "<zap>"
+  show (VPack _ vals)      = "<package " ++ show vals ++ ">"
 
 -- | Build a function value from its clauses, capturing the environment. The
 -- environment is captured lazily, so a self- or mutually-recursive binding can

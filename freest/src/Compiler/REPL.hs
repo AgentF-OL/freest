@@ -74,6 +74,7 @@ data ReplState = ReplState
   , typeCtx         :: Typing.TypeCtx
   , tdecls          :: D.KindedTypeDecls
   , ddecls          :: D.KindedDataDecls
+  , xdecls          :: D.KindedExceptionDecls
   , valueCtx        :: ValueCtx
   }
 
@@ -89,6 +90,7 @@ emptyReplState = ReplState
   , typeCtx         = Typing.emptyTypeCtx
   , tdecls          = Map.empty
   , ddecls          = D.emptyDataDecls
+  , xdecls          = Map.empty
   , valueCtx        = Map.empty
   }
 
@@ -106,6 +108,7 @@ instance Show ReplState where
     , "  typeCtx = " ++ show (typeCtx s)
     , "  tdecls = " ++ show (Map.keys (tdecls s))
     , "  ddecls = " ++ show (Map.keys (D.ddTypes (ddecls s)))
+    , "  xdecls = " ++ show (Map.keys (xdecls s))
     , "  valueCtx = " ++ show (Map.keys (valueCtx s))
     , "}"
     ]
@@ -445,7 +448,7 @@ validateExp :: ReplState -> E.ParsedExp -> Validation TK.KindedType
 validateExp s =
   Scoping.scopeExp (scopingCtx s)
   >=> Kinding.kindExp (tdecls s) (ddecls s) (kindCtx s)
-  >=> Typing.synth (tdecls s) (ddecls s) (kindCtx s) (typeCtx s)
+  >=> Typing.synth (tdecls s) (ddecls s) (xdecls s) (kindCtx s) (typeCtx s)
   >=> pure . \(_, t, _) -> t
 
 -- | Scope, kind and type-check a parsed module against the REPL's current
@@ -453,7 +456,7 @@ validateExp s =
 validateModule :: ReplState -> M.ParsedModule
                 -> Validation (Scoping.ScopingCtx, Kinding.KindCtx, Typing.TypeCtx, M.KindedModule)
 validateModule s =
-  Pipeline.validateModule (scopingCtx s) (kindCtx s) (typeCtx s) (tdecls s) (ddecls s)
+  Pipeline.validateModule (scopingCtx s) (kindCtx s) (typeCtx s) (tdecls s) (ddecls s) (xdecls s)
 
 -- Evaluation; interface with module Interpreter.Eval
 

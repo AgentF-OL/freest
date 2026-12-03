@@ -66,6 +66,7 @@ data Pat x
   | VarPat Span Variable
   | PackPat Span [(Variable, XBndKind x)] (Pat x)
   | DConsPat Span Identifier [Pat x]
+  | XPat Span Identifier [Pat x]
   | WaitPat Span
   | InPat Span Multiplicity (Pat x) (Pat x)
   | ChoicePat Span Multiplicity Identifier (Pat x)
@@ -80,6 +81,7 @@ instance Eq (XBndKind x) => Eq (Pat x) where
   VarPat _ v1 == VarPat _ v2 = v1 == v2
   PackPat _ vars1 pat1 == PackPat _ vars2 pat2 = vars1 == vars2 && pat1 == pat2
   DConsPat _ id1 pat1 == DConsPat _ id2 pat2 = id1 == id2 && pat1 == pat2
+  XPat _ id1 pat1 == XPat _ id2 pat2 = id1 == id2 && pat1 == pat2
   ChoicePat _ m1 id1 pat1 == ChoicePat _ m2 id2 pat2 = m1 == m2 && id1 == id2 && pat1 == pat2
   AsPat _ var1 pat1 == AsPat _ var2 pat2 = var1 == var2 && pat1 == pat2
   _ == _ = False
@@ -134,8 +136,9 @@ data Exp x
   | Let    Span [LetDecl x] (Exp x)
   | Case   Span (Exp x) [(Pat x, RHS x)]
   | If     Span (Exp x) (Exp x) (Exp x)
-  | Try    Span (Exp x) (Pat x) (Exp x) (Exp x) -- try e1 as pat in e2 unless e3
-  | Raise  Span
+  | Try    Span (Exp x) (Pat x) (Exp x) [(Pat x, RHS x)]
+  | XExp   Span Identifier
+  | Raise  Span (Exp x)
   | List   Span [Exp x]
   | Channel Span (Type x)
   | Select Span Multiplicity Identifier
@@ -171,6 +174,7 @@ instance Located (Pat x) where
     VarPat s _      -> s
     PackPat s _ _   -> s
     DConsPat s _ _  -> s
+    XPat s _ _      -> s
     WaitPat s       -> s
     InPat s _ _ _   -> s
     ChoicePat s _ _ _ -> s
@@ -186,6 +190,7 @@ instance Located (Pat x) where
     VarPat _ x      -> VarPat s x
     PackPat _ as p  -> PackPat s as p
     DConsPat _ c ps -> DConsPat s c ps
+    XPat _ ix ps    -> XPat s ix ps
     WaitPat _       -> WaitPat s
     InPat _ m p1 p2 -> InPat s m p1 p2
     ChoicePat _ m i p -> ChoicePat s m i p
@@ -201,25 +206,26 @@ instance Located (LetDecl x) where
 
 instance Located (Exp x) where
   getSpan = \case
-    Int s _      -> s
-    Float s _    -> s
-    Char s _     -> s
-    String s _   -> s
-    DCons s _    -> s
-    Var s _      -> s
-    App s _ _    -> s
-    Abs s _ _ _  -> s
-    Pack s _ _   -> s
-    Asc s _ _    -> s
-    Let s _ _    -> s
-    Case s _ _   -> s
-    If s _ _ _   -> s
-    Try s _ _ _ _  -> s
-    Raise s -> s
-    List s _     -> s
-    Channel s _  -> s
-    Select s _ _ -> s
-    SendType s _ -> s
+    Int s _       -> s
+    Float s _     -> s
+    Char s _      -> s
+    String s _    -> s
+    DCons s _     -> s
+    Var s _       -> s
+    App s _ _     -> s
+    Abs s _ _ _   -> s
+    Pack s _ _    -> s
+    Asc s _ _     -> s
+    Let s _ _     -> s
+    Case s _ _    -> s
+    If s _ _ _    -> s
+    Try s _ _ _ _ -> s
+    XExp s _      -> s
+    Raise s _     -> s
+    List s _      -> s
+    Channel s _   -> s
+    Select s _ _  -> s
+    SendType s _  -> s
     ReceiveType s -> s
     SectionL s _ _ -> s
     SectionR s _ _ _ -> s
@@ -239,7 +245,8 @@ instance Located (Exp x) where
     Case _ e cs   -> Case s e cs
     If _ e1 e2 e3 -> If s e1 e2 e3
     Try _ try as inn unl -> Try s try as inn unl
-    Raise _ -> Raise s
+    XExp _ ix     -> XExp s ix
+    Raise _ ex    -> Raise s ex
     List _ es     -> List s es
     Channel _ t   -> Channel s t
     Select _ m i -> Select s m i
@@ -267,6 +274,7 @@ instance Show (XBndKind x) => Show (Pat x) where
     VarPat _ x      -> show x
     PackPat _ aks p  -> "(" ++intercalate ", " (map (\(a, k) -> "@("++ show a ++ " : " ++ show k ++ ")") aks) ++ ", " ++ show p ++ ")"
     DConsPat _ c ps -> "("++show c++" "++unwords (map show ps)++")"
+    XPat _ ix ps    -> "(#"++show ix++" "++unwords (map show ps)++")"
     WaitPat _       -> "Wait"
     InPat _ m p1 p2 -> "(" ++ star m ++ "?" ++ show p1 ++ "; " ++ show p2 ++ ")"
     ChoicePat _ m l p -> "(" ++ star m ++ "&" ++ show l ++ " " ++ show p ++ ")"
@@ -328,8 +336,12 @@ instance Show (XBndKind x) => Show (Exp x) where
                       ++" ⦄)"
                       where showCase (p, e) = show p ++ " -> " ++ show e
     If _ e1 e2 e3  -> "(if "++show e1++" then "++show e2++" else "++show e3++")"
-    Try _ try as inn unl -> "(try "++show try++" as "++show as++" in "++show inn++" unless "++show unl++")"
-    Raise _ -> "raise"
+    Try _ try as inn unl -> "(try "++show try++" as "++show as++" in "++show inn++" unless ⦃ "
+                            ++intercalate " ⨾ " (map showXCase unl)
+                            ++" ⦄)"
+                            where showXCase (p, e) = show p ++ " -> " ++ show e
+    XExp _ ix      -> "(#"++show ix++")"
+    Raise _ ex     -> "(raise "++show ex++")"
     List _ es      -> "["++intercalate ", " (map show es)++"]"
     Channel _ t    -> "(channel @"++show t++")"
     Select _ m i   -> "(select" ++ (if isUn m then "_ " else " ") ++ show i ++ ")"
@@ -344,6 +356,7 @@ allVarsPat = \case
   VarPat _ var              -> Set.singleton var
   PackPat _ vars pat        -> let vars' = map fst vars in Set.unions (map Set.singleton vars') `Set.union` allVarsPat pat
   DConsPat _ _ pats         -> Set.unions $ map allVarsPat pats
+  XPat _ _ pats             -> Set.unions $ map allVarsPat pats
   InPat _ _ pat1 pat2       -> Set.union (allVarsPat pat1) (allVarsPat pat2)
   ChoicePat _ _ _ pat       -> allVarsPat pat
   TypeInPat _ (var, _) pat  -> Set.singleton var `Set.union` allVarsPat pat
@@ -405,7 +418,9 @@ freeVars = \case
   Case _ target alternatives  -> let freeVarsAlts = Set.unions $ map (\(pat, rhs) -> freeVarsRHS rhs Set.\\ allVarsPat pat) alternatives
                                 in freeVars target `Set.union` freeVarsAlts
   If _ ifExp thenExp elseExp  -> freeVars ifExp `Set.union` freeVars thenExp `Set.union` freeVars elseExp
-  Try _ try pat inn unl       -> freeVars try `Set.union` (freeVars inn Set.\\ allVarsPat pat) `Set.union` freeVars unl
+  Try _ try pat inn unl       -> let freeVarsUnl = Set.unions $ map (\(p, rhs) -> freeVarsRHS rhs Set.\\ allVarsPat p) unl
+                                 in freeVars try `Set.union` (freeVars inn Set.\\ allVarsPat pat) `Set.union` freeVarsUnl
+  Raise _ exp                 -> freeVars exp
   List _ es                   -> Set.unions (map freeVars es)
   SectionL _ e op             -> freeVars e `Set.union` opVar op
   SectionR _ _ op e           -> opVar op `Set.union` freeVars e

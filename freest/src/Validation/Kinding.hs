@@ -169,6 +169,7 @@ synth ctx = \case
     let (ms, ts') = unzip mts
     return $ TK.tupleWithKind s (Proper s (foldr join (Un s) ms) Top) ts'
   T.DName s i -> flip (TK.DName s) i <$> lookupKind' ctx i
+  T.XName s i -> pure $ TK.XName s (ut s) i
   -- Higher-order
   T.Var s a -> case ctx Map.!? Left a of
     Just k -> pure $ TK.fromVariable ObjLv a k
@@ -456,6 +457,7 @@ mentions i = go
     go = \case
       T.TName _ j       -> i == j
       T.DName _ j       -> i == j
+      T.XName _ j       -> i == j
       T.App _ t ts      -> go t || any go ts
       T.Abs _ _ t       -> go t
       T.ForallM _ _ _ t -> go t
@@ -473,9 +475,12 @@ kindModule ctx mod = do
   let declared = mod.kindSigs
       undeclared :: Map.Map Identifier a -> Map.Map Identifier a
       undeclared = Map.filterWithKey (\i _ -> not (Map.member i declared))
-      siglessTypes = undeclared (M.typeDecls mod)
-      siglessDatas = undeclared (M.dataTypeDecls mod)
-      siglessIds   = Set.union (Map.keysSet siglessTypes) (Map.keysSet siglessDatas)
+      siglessTypes      = undeclared (M.typeDecls mod)
+      siglessDatas      = undeclared (M.dataTypeDecls mod)
+      siglessExceptions = undeclared (M.exceptionDecls mod)
+      siglessIds        = Map.keysSet siglessTypes
+                          `Set.union` Map.keysSet siglessDatas
+                          `Set.union` Map.keysSet siglessExceptions
   -- strongly-connected components of the sig-less reference graph, used by the
   -- `chan` predicate: a declaration's whole SCC is its `selfs`, so a reference
   -- within a mutually recursive group counts as a channel (Chan-Var) just as a
@@ -512,12 +517,19 @@ kindModule ctx mod = do
       _                   -> pure ()
   let ddecls = D.DataDecls dcdecls kdtdecls
   (_, lds) <- kindLetDecls tdecls ddecls ctx' (M.definitions mod)
+  -- check for recursive exception definitions, which are not allowed, and kind types in the exceptions
+  xdecls <- forM (Map.assocs (M.exceptionDecls mod)) (\(ix, (iX, ts)) -> do
+      ts' <- forM ts (\t -> do
+          when (isRecursiveDecl sccOf ix t) $ throwE $ ExceptionRecursiveDefNotAllowed (getSpan t) iX
+          synth ctx' t)
+      return (ix, (iX, ts')))
   sol <- solveKindConstraints
   let inferredSigs = Map.map (resolveKind sol . fst) freshSigs
-      mod' = mod { M.typeDecls   = tdecls
-                 , M.dataDecls    = D.DataDecls dcdecls kdtdecls
-                 , M.kindSigs     = Map.union declared inferredSigs
-                 , M.definitions  = lds
+      mod' = mod { M.typeDecls      = tdecls
+                 , M.dataDecls      = D.DataDecls dcdecls kdtdecls
+                 , M.kindSigs       = Map.union declared inferredSigs
+                 , M.exceptionDecls = Map.fromList xdecls
+                 , M.definitions    = lds
                  }
       ctxOut = Map.union (Map.mapKeys Right inferredSigs) ctx'
   return (ctxOut, resolveModule sol mod')
@@ -536,6 +548,8 @@ kindModule ctx mod = do
         ++ [ t | Just (_, cis) <- [Map.lookup i (M.dataTypeDecls mod)]
                , ci <- cis
                , Just (_, ts) <- [Map.lookup ci (M.dataConsDecls mod)]
+               , t <- ts ]
+        ++ [ t | Just (_, ts) <- [Map.lookup i (M.exceptionDecls mod)]
                , t <- ts ]
 
     kindTypeDecl :: Map.Map Identifier (Set.Set Identifier)
@@ -734,16 +748,18 @@ usesExp :: Variable -> E.KindedExp -> Usage
 usesExp x = go
   where
     go = \case
-      E.Var _ a       -> if a == x then One else Zero
-      E.App _ e args  -> foldr (addU . \case ExpLevel a -> go a; _ -> Zero) (go e) args
-      E.Abs _ _ m e   -> scaleBy m (go e)
-      E.Pack _ _ e    -> go e
-      E.Asc _ e _     -> go e
-      E.Let _ lds e   -> addU (usesLetDecls x lds) (go e)
-      E.Case _ e brs  -> addU (go e) (mergeAll [usesRHS x rhs | (_, rhs) <- brs])
-      E.If _ e1 e2 e3 -> addU (go e1) (mergeU (go e2) (go e3))
-      E.List _ es     -> foldr (addU . go) Zero es
-      _               -> Zero
+      E.Var _ a          -> if a == x then One else Zero
+      E.App _ e args     -> foldr (addU . \case ExpLevel a -> go a; _ -> Zero) (go e) args
+      E.Abs _ _ m e      -> scaleBy m (go e)
+      E.Pack _ _ e       -> go e
+      E.Asc _ e _        -> go e
+      E.Let _ lds e      -> addU (usesLetDecls x lds) (go e)
+      E.Case _ e brs     -> addU (go e) (mergeAll [usesRHS x rhs | (_, rhs) <- brs])
+      E.If _ e1 e2 e3    -> addU (go e1) (mergeU (go e2) (go e3))
+      E.Try _ e1 _ e2 xs -> addU (go e1) (mergeAll $ go e2 : [usesRHS x rhs | (_, rhs) <- xs])
+      E.Raise _ e        -> go e
+      E.List _ es        -> foldr (addU . go) Zero es
+      _                  -> Zero
 
 usesRHS :: Variable -> E.RHS Kinded -> Usage
 usesRHS x = \case
@@ -834,8 +850,9 @@ destructuresExp = \case
   E.Case _ e brs  -> (case e of E.Var _ v -> [(p, v) | (p, _) <- brs]; _ -> [])
                        ++ destructuresExp e ++ concatMap (destructuresRHS . snd) brs
   E.If _ e1 e2 e3 -> destructuresExp e1 ++ destructuresExp e2 ++ destructuresExp e3
-  E.Try _ e1 pat e2 e3 -> (case e1 of E.Var _ v -> [(pat, v)]; _ -> []) ++ destructuresExp e1
-                                 ++ destructuresExp e2 ++ destructuresExp e3
+  E.Try _ e1 pat e2 xs -> (case e1 of E.Var _ v -> [(pat, v)]; _ -> []) ++ destructuresExp e1
+                            ++ destructuresExp e2 ++ concatMap (destructuresRHS . snd) xs
+  E.Raise _ e     -> destructuresExp e
   E.List _ es     -> concatMap destructuresExp es
   _               -> []
 
@@ -978,6 +995,12 @@ kindPat tdecls kctx = \case
         return (kctxi', psi ++ [pi']))
       (kctx, []) ps
     return (kctx', E.DConsPat s i ps')
+  E.XPat s i ps -> do
+    (kctx', ps') <- foldM (\(kctxi, psi) pi -> do
+        (kctxi', pi') <- kindPat tdecls kctx pi
+        return (kctxi', psi ++ [pi']))
+      (kctx, []) ps
+    return (kctx', E.XPat s i ps')
   E.WaitPat s       -> pure (kctx, E.WaitPat s)
   E.InPat s m p1 p2 -> do
     (kctx', p1') <- kindPat tdecls kctx p1
@@ -1047,13 +1070,17 @@ kindExp tdecls ddecls kctx = \case
     E.If s <$> kindExp tdecls ddecls kctx e1
            <*> kindExp tdecls ddecls kctx e2
            <*> kindExp tdecls ddecls kctx e3
-  E.Try s e1 pat e2 e3 -> do
+  E.Try s e1 pat e2 xs -> do
     e1' <- kindExp tdecls ddecls kctx e1
     (kctx', pat') <- kindPat tdecls kctx pat
     e2' <- kindExp tdecls ddecls kctx' e2
-    e3' <- kindExp tdecls ddecls kctx e3
-    return $ E.Try s e1' pat' e2' e3'
-  E.Raise s -> pure $ E.Raise s
+    xs' <- forM xs \(pi, rhsi) -> do
+      (kctxi, pi') <- kindPat tdecls kctx pi
+      rhsi' <- kindRHS tdecls ddecls kctxi rhsi
+      return (pi', rhsi')
+    return $ E.Try s e1' pat' e2' xs'
+  E.XExp s ix -> pure $ E.XExp s ix
+  E.Raise s e -> E.Raise s <$> kindExp tdecls ddecls kctx e
   E.List s es -> E.List s <$> mapM (kindExp tdecls ddecls kctx) es
   E.Channel s t -> E.Channel s <$> synth kctx t
   E.Select s m i -> pure $ E.Select s m i

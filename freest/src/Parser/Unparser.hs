@@ -15,6 +15,7 @@ module Parser.Unparser
   , unparseDataDef
   , unparseCons
   , unparseTypeDef
+  , unparseExceptionDef
   )
   where
 
@@ -126,6 +127,7 @@ instance Unparse (Variable, T.XBndKind x) => Unparse (T.Type x) where
     T.Dual _ _ -> (maxRator, "Dual")
     T.TName _ _ i -> (maxRator, show i)
     T.DName _ _ i -> (maxRator, show i)
+    T.XName _ _ i -> (maxRator, "#" ++ show i)
     T.Void _ _ k -> (appRator, "Void @" ++ r)
       where
         r = bracket (fragment k) RightAssoc appRator
@@ -218,6 +220,12 @@ unparseTypeDef i hasParams t = case (hasParams, t) of
     "type " ++ show i ++ paramStr aks ++ " = " ++ unparse body
   _ -> "type " ++ show i ++ " = " ++ unparse t
 
+-- | Unparse an exception declaration, e.g. @exception #ListIndexOutOfBoundsException Int@ or
+-- @exception #FileNotFoundException <- #IOException String@.
+unparseExceptionDef :: Identifier -> Identifier -> [TK.KindedType] -> String
+unparseExceptionDef ix iX ts =
+  "exception #" ++ show ix ++ " <- #" ++ show iX ++ " " ++ unwords (map unparse ts)
+
 -- | Unparse at the position of an @\@t@ argument, parenthesising when the
 -- argument binds more loosely than application.
 unparseArg :: Unparse t => t -> String
@@ -230,8 +238,8 @@ paramStr []  = ""
 paramStr aks = " " ++ unwords (map (show . fst) aks)
 
 -- | Render a runtime value the way FreeST programs print it: data constructors
--- applied prefix (nested arguments parenthesised), tuples, lists and character
--- lists with their usual surface syntax, and everything else as 'show' does.
+-- applied prefix (nested arguments parenthesised), tuples, lists, character
+-- lists and exceptions with their usual surface syntax, and everything else as 'show' does.
 instance Unparse Value where
   fragment v = (maxRator, go v)
     where
@@ -240,10 +248,12 @@ instance Unparse Value where
       go w@(VCons "(::)" [_, _])            = "[" ++ List.intercalate "," (map go (listElems w)) ++ "]"
       go (VCons str [])                     = str
       go (VCons str vals)                   = unwords (str : map arg vals)
+      go (VException x vals)                = unwords (("#" ++ x) : map arg vals)
       go w                                  = show w
 
       -- parenthesise a constructor argument that has arguments of its own
       arg w@(VCons c (_ : _)) | not (isTupleCon c) && c /= "(::)" = "(" ++ go w ++ ")"
+      arg w@(VException x (_ : _))                                = "(" ++ go w ++ ")"
       arg w                                                       = go w
 
       isTupleCon c = length c >= 3 && head c == '(' && last c == ')' && all (== ',') (drop 1 (init c))

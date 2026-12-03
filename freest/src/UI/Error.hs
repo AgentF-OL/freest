@@ -55,6 +55,10 @@ data Error
   | CannotSynthesiseSendType Span TK.KindedType
   | CannotSynthesiseSection Span (Either Variable Identifier)
   | ConflictingDefs Span (Level String String String) [Span]
+  | ExceptionArgMismatch Span Identifier Int Int
+  | ExceptionRecursiveDefNotAllowed Span Identifier
+  | ExceptionOutOfScope Span Identifier
+  | ExceptionSupertypeIsASubtype Span Identifier Identifier
   | ConsOutOfScope Span Identifier
   | DConsPatArgMismatch Span Identifier Int Int
   | EquationArityMismatch Span Variable Int Int
@@ -110,6 +114,7 @@ data Error
   | TypeMismatchSelect Span K.Multiplicity TK.KindedType Identifier E.KindedExp
   | TypeMismatchSendType Span TK.KindedType TK.KindedType (Maybe TK.KindedType)
   | TypeMismatchTuple Span Int TK.KindedType (Either E.KindedExp E.KindedPat)
+  | TypeMismatchException Span Identifier Identifier
   | TypeVarOutOfScope Span Variable
   | UnexpectedArg 
       Span
@@ -148,6 +153,10 @@ instance Located Error where
     CannotSynthesiseSendType s _ -> s
     CannotSynthesiseSection s _ -> s
     ConflictingDefs s _ _ -> s
+    ExceptionArgMismatch s _ _ _ -> s
+    ExceptionRecursiveDefNotAllowed s _ -> s
+    ExceptionOutOfScope s _ -> s
+    ExceptionSupertypeIsASubtype s _ _ -> s
     ConsOutOfScope s _ -> s
     DConsPatArgMismatch s _ _ _ -> s
     EquationArityMismatch s _ _ _ -> s
@@ -189,6 +198,7 @@ instance Located Error where
     TypeMismatchSelect s _ _ _ _ -> s
     TypeMismatchSendType s _ _ _ -> s
     TypeMismatchTuple s _ _ _ -> s
+    TypeMismatchException s _ _ -> s
     TypeVarOutOfScope s _ -> s
     UnexpectedArg s _ _ _ -> s
     UnexpectedParam s _ _ _ -> s
@@ -353,6 +363,18 @@ toMessage src = \case
       TypeLevel a -> "type variable " ++ bt a
       MultLevel φ -> "multiplicity variable " ++ bt φ)
     ++ "Conflicting definitions at:\n" ++ unlines (map show ss)
+  ExceptionArgMismatch s i n m -> makeError src s
+    ("Exception " ++ bt ("#" ++ show i) ++ " takes " ++ show n
+      ++ " arguments, but it is given " ++ show m)
+  ExceptionRecursiveDefNotAllowed s iX -> makeError src s
+    ("Recursive definition not allowed for exceptions. Perhaps use a supertype instead (e.g. "
+      ++ bt ("#" ++ show iX) ++ ")")
+  ExceptionOutOfScope s i -> makeError src s
+    ("Exception out of scope: " ++ bt ("#" ++ show i))
+  ExceptionSupertypeIsASubtype s ix iX -> makeError src s
+    ("Exception supertype " ++ bt ("#" ++ show iX) ++ takenFrom src s ", " iX
+      ++ "is also a subtype of exception " ++ bt ("#" ++ show ix)
+      ++ " from the exception declaration:")
   ConsOutOfScope s i -> makeError src s
     ("Constructor out of scope: " ++ bt (show i))
   DConsPatArgMismatch s i n m -> makeError src s
@@ -588,6 +610,9 @@ toMessage src = \case
       ++ (case n of 0 -> "()"
                     2 -> "a pair pattern"
                     m -> "a " ++ show m ++ "-tuple pattern"))
+  TypeMismatchException s ix iX -> makeError src s
+    ("Couldn't match expected exception supertype " ++ bt ("#" ++ show iX) ++
+      " with actual exception " ++ bt ("#" ++ show ix))
   TypeVarOutOfScope s a -> makeError src s
     ("Type variable out of scope: " ++ external a)
   UnexpectedArg s n arg1 arg2 -> makeError src s -- TODO: use n to write the ordinal of the argument?

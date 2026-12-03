@@ -113,8 +113,8 @@ nullSpan = Span "" (0,0) (0,0)
 
 -- 2 _ Identifiers
 
--- | Identifiers are used to represent labels, type names and datatype 
--- constructors. Unlike variables, they have no internal representation.
+-- | Identifiers are used to represent labels, type names, datatype constructors
+-- and exception names. Unlike variables, they have no internal representation.
 data Identifier = Identifier Span String
 
 instance Located Identifier where

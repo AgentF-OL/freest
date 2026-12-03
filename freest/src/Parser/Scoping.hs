@@ -41,7 +41,7 @@ import Data.Bifunctor ( first, second, bimap )
 import Data.Bitraversable ( bisequence, bimapM )
 import Data.Foldable ( foldrM )
 import Data.Function ( on )
-import Data.Maybe ( isJust )
+import Data.Maybe ( isJust, fromJust )
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict qualified as Map
@@ -68,6 +68,7 @@ data IdKey
   = TId String  -- ^ Key for @type@ names
   | DId String  -- ^ Key for @data@ names
   | CId String  -- ^ Key for @data@ constructor names
+  | XId String  -- ^ Key for @exception@ names
   | KSig String -- ^ Key for kind signatures
   deriving (Eq, Ord, Show)
 
@@ -104,12 +105,14 @@ lookupMVar x = Map.lookup (MVar $ external x) . snd
 --     * 'memberTId' for @type@ names;
 --     * 'memberDId' for @data@ names;
 --     * 'memberCId' for @data@ constructor names;
+--     * 'memberXId' for @exception@ names;
 --     * 'memberKSig' for kind signatures.
-memberTId, memberDId, memberCId, memberKSig
+memberTId, memberDId, memberCId, memberXId, memberKSig
   :: Identifier -> ScopingCtx -> Bool
 memberTId  (Identifier _ s) ctx = TId  s `Map.member` fst ctx
 memberDId  (Identifier _ s) ctx = DId  s `Map.member` fst ctx
 memberCId  (Identifier _ s) ctx = CId  s `Map.member` fst ctx
+memberXId  (Identifier _ s) ctx = XId  s `Map.member` fst ctx
 memberKSig (Identifier _ s) ctx = KSig s `Map.member` fst ctx
 
 -- | Build a context from a list of variables. Use
@@ -158,19 +161,29 @@ deleteMVar x = second $ Map.delete (MVar $ external x)
 --     * 'insertTId' for @type@ names;
 --     * 'insertDId' for @data@ names;
 --     * 'insertCId' for @data@ constructor names;
+--     * 'insertXId' for @exception@ names;
 --     * 'insertKSig' for kind signatures.
-insertTId, insertDId, insertCId, insertKSig
+insertTId, insertDId, insertCId, insertXId, insertKSig
   :: Identifier -> ScopingCtx -> ScopingCtx
 insertTId  i@(Identifier _ s) = first $ Map.insert (TId  s) i
 insertDId  i@(Identifier _ s) = first $ Map.insert (DId  s) i
 insertCId  i@(Identifier _ s) = first $ Map.insert (CId  s) i
+insertXId  i@(Identifier _ s) = first $ Map.insert (XId  s) i
 insertKSig i@(Identifier _ s) = first $ Map.insert (KSig s) i
 
 tIdElems, dIdElems, cIdElems, kSigElems :: ScopingCtx -> [Identifier]
 tIdElems  = Map.elems . Map.filterWithKey (\cases TId{}  _ -> True; _ _ -> False) . fst
 dIdElems  = Map.elems . Map.filterWithKey (\cases DId{}  _ -> True; _ _ -> False) . fst
 cIdElems  = Map.elems . Map.filterWithKey (\cases CId{}  _ -> True; _ _ -> False) . fst
+xIdElems  = Map.elems . Map.filterWithKey (\cases XId{}  _ -> True; _ _ -> False) . fst
 kSigElems = Map.elems . Map.filterWithKey (\cases KSig{} _ -> True; _ _ -> False) . fst
+
+-- | Checks whether the first exception name is a subexception of the second.
+subexception :: D.ExceptionDecls Parsed -> Identifier -> Identifier -> Bool
+subexception xdecls ix iX =
+  ix == iX || (ix /= Identifier nullSpan "Exception" && case lookup ix xdecls of
+    Just (iX', _) -> subexception xdecls iX' iX
+    Nothing -> False)
 
 -- | Run a scoping procedure on a given value, returning either:
 -- 
@@ -201,16 +214,17 @@ runScopeModule = runScoping scopeModule
 scopeModule' :: ScopingCtx -> M.ParsedModule -> Validation (ScopingCtx, M.ScopedModule)
 scopeModule' ctx m = do
   (ctx, kss) <- scopeKindSigs  ctx (M.kindSigs m)
-  (ctx, tdecls, dtdecls) <- scopeTypeDataDecls ctx (M.typeDecls m) (M.dataTypeDecls m)
+  (ctx, tdecls, dtdecls, xdecls) <- scopeTypeDataExceptionDecls ctx (M.typeDecls m) (M.dataTypeDecls m) (M.exceptionDecls m)
   (ctx, dcdecls) <- scopeConsDecls ctx dtdecls (M.dataConsDecls m)
   (ctx, lds) <- scopeDefs      ctx (M.definitions m)
   forM_ (Map.toList kss) \(i, _) ->
     unless (i `Map.member` tdecls || i `Map.member` dtdecls) $
       insertError (KSigLacksBinding (getSpan i) i)
-  return (ctx, m{ M.kindSigs    = kss
-                , M.typeDecls   = tdecls
-                , M.dataDecls     = D.DataDecls dcdecls dtdecls
-                , M.definitions = lds
+  return (ctx, m{ M.kindSigs       = kss
+                , M.typeDecls      = tdecls
+                , M.dataDecls      = D.DataDecls dcdecls dtdecls
+                , M.exceptionDecls = xdecls
+                , M.definitions    = lds
                 })
 
 -- | Scope a module.
@@ -230,25 +244,34 @@ scopeKindSigs ctx kss = do
   where
    scopeKindSig (i, k) (es, ctx) = (Map.insertWith (++) i [i] es, insertKSig i ctx)
 
--- | Insert @data@ and @type@ names in the scoping context, checking for
--- duplicate declarations in the process.
-scopeTypeDataDecls :: ScopingCtx 
-                   -> D.TypeDecls Parsed
-                   -> D.DataTypeDecls Parsed
-                   -> Validation (ScopingCtx, D.TypeDecls Scoped, D.DataTypeDecls Scoped)
-scopeTypeDataDecls ctx tdecls dtdecls = do
-  let es = Map.fromList [(i, [i]) | i <- tIdElems ctx ++ dIdElems ctx]
-      (es' , ctx' ) = foldr (\(ti, _) -> bimap (Map.insertWith (++) ti [ti]) 
-                                              (insertTId ti)) 
-                           (es, ctx) tdecls
-      (es'', ctx'') = foldr (\(ti, _) -> bimap (Map.insertWith (++) ti [ti]) 
-                                              (insertDId ti)) 
-                           (es', ctx') dtdecls
-  forM_ es'' \is -> when (length is > 1) $
+-- | Insert @data@, @type@ and @exception@ names in the scoping context,
+-- checking for duplicate declarations in the process.
+scopeTypeDataExceptionDecls :: ScopingCtx
+                            -> D.TypeDecls Parsed
+                            -> D.DataTypeDecls Parsed
+                            -> D.ExceptionDecls Parsed
+                            -> Validation ( ScopingCtx
+                                          , D.TypeDecls Scoped
+                                          , D.DataTypeDecls Scoped
+                                          , D.ExceptionDecls Scoped
+                                          )
+scopeTypeDataExceptionDecls ctx tdecls dtdecls xdecls = do
+  let es = Map.fromList [(i, [i]) | i <- tIdElems ctx ++ dIdElems ctx ++ xIdElems ctx]
+      (es'  , ctx'  ) = foldr (\(ti, _) -> bimap (Map.insertWith (++) ti [ti])
+                                                (insertTId ti))
+                             (es, ctx) tdecls
+      (es'' , ctx'' ) = foldr (\(ti, _) -> bimap (Map.insertWith (++) ti [ti])
+                                                (insertDId ti))
+                             (es', ctx') dtdecls
+      (es''', ctx''') = foldr (\(ti, _) -> bimap (Map.insertWith (++) ti [ti])
+                                                (insertXId ti))
+                             (es'', ctx'') xdecls
+  forM_ es''' \is -> when (length is > 1) $
     throwE (MultipleTypeDecls (getSpan (head is)) is)
-  (ctx''' , tdecls') <- scopeTypeDecls ctx''  tdecls
-  (ctx'''', dtdecls') <- scopeDataDecls ctx''' dtdecls
-  return (ctx'''', tdecls', dtdecls')
+  (ctx'''' , tdecls') <- scopeTypeDecls ctx'''  tdecls
+  (ctx''''', dtdecls') <- scopeDataDecls ctx'''' dtdecls
+  (ctx'''''', xdecls') <- scopeExceptionDecls ctx''''' xdecls
+  return (ctx'''''', tdecls', dtdecls', xdecls')
 
 scopeConsDecls :: ScopingCtx
                -> D.DataTypeDecls Scoped
@@ -300,6 +323,20 @@ scopeTypeDecls ctx = foldM scopeTypeDecl (ctx, Map.empty)
       -- a missing kind signature is inferred
       t'  <- scopeType ctx' t
       return (ctx', Map.insert ti (n, t') tdecls')
+
+-- | Scope a list of @exception@ declarations, returning also the updated scoping
+-- context.
+scopeExceptionDecls :: ScopingCtx -> D.ExceptionDecls Parsed
+                    -> Validation (ScopingCtx, D.ExceptionDecls Scoped)
+scopeExceptionDecls ctx xdecls = foldM (scopeExceptionDecl xdecls) (ctx, Map.empty) xdecls
+  where
+    scopeExceptionDecl xdecls (ctx', xdecls') (ix, (iX, ts)) = do
+      unless (memberXId iX ctx') $ throwE $ ExceptionOutOfScope (getSpan iX) iX
+      when (ix /= Identifier nullSpan "Exception" && subexception xdecls iX ix) $ do
+        let iXAsSubtype = fst $ fromJust $ List.find (\(i, _) -> i == iX) xdecls
+        throwE $ ExceptionSupertypeIsASubtype (getSpan iXAsSubtype) ix iX
+      ts' <- mapM (scopeType ctx') ts
+      return (ctx', Map.insert ix (iX, ts') xdecls')
 
 -- | Scope a list of @let@ declarations, returning also the updated scoping 
 -- context. Besides scoping the variables, this procedure also groups function
@@ -446,21 +483,17 @@ scopeExp ctx = \case
     E.Let s ds' <$> scopeExp ctx' e
   E.Case s e prhss -> do
     e' <- scopeExp ctx e
-    E.Case s e' <$> mapM scopePatRHS prhss
-    where
-      scopePatRHS :: (E.ParsedPat, E.RHS Parsed) -> Validation (E.ScopedPat, E.RHS Scoped)
-      scopePatRHS (p, rhs) = do
-        checkConflictingDefs [ExpLevel p]
-        (_, p') <- scopePat ctx emptyScopingCtx p
-        let ctx' = insertPatVars p' ctx
-        (p',) <$> scopeRHS ctx' rhs
+    E.Case s e' <$> mapM (scopePatRHS ctx) prhss
   E.If s e1 e2 e3 ->
     E.If s <$> scopeExp ctx e1 <*> scopeExp ctx e2 <*> scopeExp ctx e3
-  E.Try s e1 p e2 e3 -> do
+  E.Try s e1 p e2 xs -> do
     (_, p') <- scopePat ctx emptyScopingCtx p
     let ctx' = insertPatVars p' ctx
-    E.Try s <$> scopeExp ctx e1 <*> pure p' <*> scopeExp ctx' e2 <*> scopeExp ctx e3
-  E.Raise s -> pure $ E.Raise s
+    E.Try s <$> scopeExp ctx e1 <*> pure p' <*> scopeExp ctx' e2 <*> mapM (scopePatRHS ctx) xs
+  E.XExp s ix
+    | memberXId ix ctx -> pure $ E.XExp s ix
+    | otherwise -> throwE $ ExceptionOutOfScope s ix
+  E.Raise s e -> E.Raise s <$> scopeExp ctx e
   E.List s es -> E.List s <$> mapM (scopeExp ctx) es
   E.Channel s t ->
     E.Channel s <$> scopeType ctx t
@@ -506,6 +539,14 @@ scopePat ctx ictx = \case
         return (ictx''', ps''++[p']))
       (emptyScopingCtx, []) ps
     return (ictx', E.DConsPat s c ps')
+  E.XPat s ix ps
+    | memberXId ix ctx -> do
+      (ictx', ps') <- foldM (\(ictx'', ps'') p -> do
+          (ictx''', p') <- scopePat ctx ictx'' p
+          return (ictx''', ps''++[p']))
+        (emptyScopingCtx, []) ps
+      return (ictx', E.XPat s ix ps')
+    | otherwise -> throwE $ ExceptionOutOfScope s ix
   E.InPat s m p1 p2 -> do
     (ictx', p1') <- scopePat ctx ictx p1
     (ictx'', p2') <- scopePat ctx ictx' p2
@@ -542,6 +583,7 @@ checkConflictingDefs (partitionLevels -> (ps, as, φs)) = do
     patVarOccurs = \case
       E.VarPat s x      -> Map.singleton (ExpLevel $ external x) [getSpan x]
       E.DConsPat _ _ ps -> Map.unionsWith (++) (map patVarOccurs ps)
+      E.XPat _ _ ps     -> Map.unionsWith (++) (map patVarOccurs ps)
       E.ChoicePat _ _ _ p -> patVarOccurs p
       E.AsPat _ x p     -> Map.insertWith (++) (ExpLevel $ external x) 
                              [getSpan x] (patVarOccurs p)
@@ -560,11 +602,20 @@ insertPatVars p ctx =
       E.VarPat _ x      -> Set.singleton (ExpLevel x)
       E.PackPat _ aks p -> Set.fromList (map (TypeLevel . fst) aks) `Set.union` patVars p
       E.DConsPat _ _ ps -> Set.unions (map patVars ps)
+      E.XPat _ _ ps     -> Set.unions (map patVars ps)
       E.InPat _ _ p1 p2 -> patVars p1 `Set.union` patVars p2
       E.TypeInPat _ (a, _) p'-> Set.insert (TypeLevel a) (patVars p')
       E.ChoicePat _ _ _ p -> patVars p
       E.AsPat _ x p     -> Set.insert (ExpLevel x) (patVars p)
       _                 -> Set.empty
+
+-- | Scope a pattern and RHS pair.
+scopePatRHS :: ScopingCtx -> (E.ParsedPat, E.RHS Parsed) -> Validation (E.ScopedPat, E.RHS Scoped)
+scopePatRHS ctx (p, rhs) = do
+  checkConflictingDefs [ExpLevel p]
+  (_, p') <- scopePat ctx emptyScopingCtx p
+  let ctx' = insertPatVars p' ctx
+  (p',) <$> scopeRHS ctx' rhs
 
 -- | Scope a type.
 scopeType :: ScopingCtx -> T.ParsedType -> Validation T.ScopedType
@@ -595,6 +646,9 @@ scopeType ctx = \case
     | memberDId i ctx -> return (T.DName s i)
     | otherwise       -> return (T.TName s i)
   T.DName s i -> return (T.DName s i)
+  T.XName s i
+    | memberXId i ctx -> return (T.XName s i)
+    | otherwise -> throwE $ ExceptionOutOfScope s i
   t@(T.Var s a) ->
     case lookupTVar a ctx of
       Just a' -> return $ T.Var s a{internal = internal a'}

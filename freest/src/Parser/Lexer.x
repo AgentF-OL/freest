@@ -53,6 +53,7 @@ $upper = [ A-Z ]
 <0> "import"      { token TkImport }
 <0> "data"        { token TkData }
 <0> "type"        { token TkType }
+<0> "exception"   { token TkException }
 <0> "let"         { layoutKw TkLet }
 <0> "in"          { token TkIn }
 <0> "mutual"      { layoutKw TkMutual }
@@ -63,7 +64,7 @@ $upper = [ A-Z ]
 <0> "else"        { token TkElse }
 <0> "try"         { token TkTry }
 <0> "as"          { token TkAs }
-<0> "unless"      { token TkUnless }
+<0> "unless"      { layoutKw TkUnless }
 <0> "raise"       { token TkRaise }
 <0> "forall"      { token TkForall }
 <0> "exists"      { token TkExists }
@@ -79,6 +80,7 @@ $upper = [ A-Z ]
 <0> "->"   { token TkArrow }
 <0> "-{"   { token TkArrowButt }
 <0> "}->"  { token TkArrowHead }
+<0> "<-"   { token TkLeftArrow }
 <0> "="    { token TkEqual }
 <0> ":"    { token TkColon }
 <0> "."    { token TkDot }

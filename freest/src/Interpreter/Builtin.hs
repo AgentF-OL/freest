@@ -26,7 +26,7 @@ import Data.Functor ( ($>), void, (<&>) )
 import qualified Data.Map as Map
 import GHC.Float ( Floating(log1mexp, log1p, expm1, log1pexp) )
 
-import Interpreter.Exception (Exception(..))
+import Interpreter.Exception (Exception(..), raiseOnZap, clearBuffers)
 import Interpreter.Value ( Value(..), ChannelEnd )
 import Compiler.Bug ( internalError )
 import Parser.Unparser ( unparse )
@@ -157,30 +157,7 @@ close (VChan (_, w, _)) = do
   return (VCons "()" [])
 
 cancel :: Value -> IO Value
-cancel v = zap v >> pure (VCons "()" [])
-
-zap :: Value -> IO ()
-zap v = case v of
-  (VCons _ vals) -> mapM_ zap vals
-  (VClosure mvals _ _) -> mapM_ (pure . fmap zap) mvals
-  (VIO ioval) -> ioval >>= \val -> zap val
-  (VChan (r, w, Lin{})) -> do -- no effect on shared channels
-    atomically (writeTQueue w VZap)
-    buffer <- atomically (buffer r)
-    mapM_ zap buffer
-    where
-      buffer r = do
-        mval <- tryReadTQueue r
-        case mval of
-          Nothing -> pure []
-          Just val -> (val :) <$> buffer r
-  (VPack _ val) -> zap val
-  _ -> pure ()
-
-raiseOnZap :: Value -> IO Value
-raiseOnZap v = case v of
-  VZap -> throwIO (UserError nullSpan "SomeException")
-  _ -> pure v
+cancel v = clearBuffers [v] >> pure (VCons "()" [])
 
 -- | Report a failed file operation as the program's error, not the compiler's.
 asUserError :: IO a -> IO a

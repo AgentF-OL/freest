@@ -73,6 +73,7 @@ word' = \case
   t@T.Float{} -> getNonterminal $ Map.singleton (show t) []
   t@T.Char{} -> getNonterminal $ Map.singleton (show t) []
   t@T.DName{} -> getNonterminal $ Map.singleton (show t) []
+  t@T.XName{} -> getNonterminal $ Map.singleton (show t) []
   T.AppMessage _ m p t -> do
     w <- word t
     -- linear multiplicity is implicit, as in the surface syntax (`!Int`, `*!Int`)
@@ -269,6 +270,7 @@ fatTerminal = \case
   T.App s t ts -> Just (T.App s) <*> fatTerminal t <*> mapM fatTerminal ts
   -- Equations
   t@T.DName{} -> Just t
+  t@T.XName{} -> Just t
   -- Otherwise
   _ -> Nothing
 

@@ -6,7 +6,9 @@ Maintainer  :  freest-lang@listas.ciencias.ulisboa.pt
 Runtime exceptions raised by the interpreter.
 -}
 module Interpreter.Exception
-  ( Exception(..)
+  ( ExceptionCtx
+  , subexception
+  , Exception(..)
   , raiseOnZap
   , clearBuffers
   , printException
@@ -15,6 +17,7 @@ module Interpreter.Exception
 
 import Control.Concurrent.STM ( atomically, readTQueue, writeTQueue, tryReadTQueue )
 import Control.Exception qualified as E
+import Data.Map qualified as Map
 import System.Exit ( ExitCode )
 import System.IO ( BufferMode(BlockBuffering), hFlush, hPutStrLn, hSetBuffering, stderr )
 
@@ -24,24 +27,34 @@ import Syntax.Base ( Span, Located(..), nullSpan )
 import Syntax.Kind ( Multiplicity(..) )
 import UI.Error ( Source, header, snippet )
 
+-- | An environment, composed of bindings from exception names to the names
+-- of their immediate exception supertypes
+type ExceptionCtx = Map.Map String String
+
+-- | Checks whether the first exception name is a subexception of the second.
+subexception :: ExceptionCtx -> String -> String -> Bool
+subexception xctx ix iX = ix == iX || (ix /= "Exception" && case xctx Map.!? ix of
+  Just iX' -> subexception xctx iX' iX
+  Nothing -> False)
+
 -- | A runtime error raised by the interpreter.
 data Exception
   = NonExhaustivePatterns Span
   | BlockedIndefinitely Span String
   | UserError Span String
-  | SomeException Span String
+  | RuntimeException Span String [Value]
 
 instance Located Exception where
   getSpan = \case
     NonExhaustivePatterns s -> s
     BlockedIndefinitely s _ -> s
     UserError s _ -> s
-    SomeException s _ -> s
+    RuntimeException s _ _ -> s
   setSpan s = \case
     NonExhaustivePatterns _ -> NonExhaustivePatterns s
     BlockedIndefinitely _ msg -> BlockedIndefinitely s msg
     UserError _ msg -> UserError s msg
-    SomeException _ msg -> SomeException s msg
+    RuntimeException _ msg vals -> RuntimeException s msg vals
 
 instance Show Exception where
   show e = show (getSpan e) ++ ": exception:\n" ++ message e
@@ -54,11 +67,12 @@ message = \case
   NonExhaustivePatterns _ -> "Non-exhaustive patterns"
   BlockedIndefinitely _ msg -> msg
   UserError _ msg -> msg
-  SomeException _ msg -> msg
+  RuntimeException _ msg _ -> msg
 
 zap :: Value -> IO ()
 zap = \case
   (VCons _ vals) -> mapM_ zap vals
+  (VException _ vals) -> mapM_ zap vals
   (VClosure mvals _ _) -> mapM_ (pure . fmap zap) mvals
   (VIO ioval) -> ioval >>= \val -> zap val
   c@(VChan (r, w, Lin{})) -> do -- no effect on shared channels
@@ -74,12 +88,12 @@ zap = \case
   (VPack _ val) -> zap val
   _ -> pure ()
 
--- | Raise 'SomeException' with the given value context if the given value was VZap,
+-- | Raise 'SessionCancelledException' with the given value context if the given value was VZap,
 -- a special warning value sent by the 'cancel' built-in function. Otherwise, returns
 -- the value.
 raiseOnZap :: Value -> IO Value
 raiseOnZap = \case
-  VZap -> E.throwIO (SomeException nullSpan "Channel Cancelled")
+  VZap -> E.throwIO (RuntimeException nullSpan "SessionCancelledException" [])
   v -> pure v
 
 -- | Clear the buffers of all linear sessions in the given values, including the buffers

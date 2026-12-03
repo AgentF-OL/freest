@@ -82,6 +82,7 @@ resolveType sol = \case
   TK.Var s k lv a        -> TK.Var s (resolveKind sol k) lv a
   TK.TName s k i         -> TK.TName s (resolveKind sol k) i
   TK.DName s k i         -> TK.DName s (resolveKind sol k) i
+  TK.XName s k i         -> TK.XName s (resolveKind sol k) i
   TK.Abs s aks t         -> TK.Abs s (kinds aks) (resolveType sol t)
   TK.App s t ts          -> TK.App s (resolveType sol t) (map (resolveType sol) ts)
   t                      -> t
@@ -89,13 +90,14 @@ resolveType sol = \case
     kinds = map (second (resolveKind sol))
 
 -- | Apply the solution to every kind annotation in a kinded module — type
--- declarations, kind signatures, datatypes, and definitions.
+-- declarations, kind signatures, datatypes, exceptions and definitions.
 resolveModule :: KindSolution -> M.KindedModule -> M.KindedModule
 resolveModule sol m = m
-  { M.typeDecls   = Map.map (second (resolveType sol)) (M.typeDecls m)
-  , M.kindSigs    = Map.map (resolveKind sol) (M.kindSigs m)
-  , M.dataDecls   = resolveDataDecls (M.dataDecls m)
-  , M.definitions = map (resolveLetDecl sol) (M.definitions m)
+  { M.typeDecls      = Map.map (second (resolveType sol)) (M.typeDecls m)
+  , M.kindSigs       = Map.map (resolveKind sol) (M.kindSigs m)
+  , M.dataDecls      = resolveDataDecls (M.dataDecls m)
+  , M.exceptionDecls = Map.map (second (map (resolveType sol))) (M.exceptionDecls m)
+  , M.definitions    = map (resolveLetDecl sol) (M.definitions m)
   }
   where
     resolveDataDecls (D.DataDecls cons types) = D.DataDecls
@@ -110,6 +112,7 @@ resolvePat sol = \case
   E.PackPat s aks p   -> E.PackPat s (map (second (resolveKind sol)) aks) (resolvePat sol p)
   E.TypeInPat s ak p  -> E.TypeInPat s (second (resolveKind sol) ak) (resolvePat sol p)
   E.DConsPat s i ps   -> E.DConsPat s i (map (resolvePat sol) ps)
+  E.XPat s i ps       -> E.XPat s i (map (resolvePat sol) ps)
   E.InPat s m p1 p2   -> E.InPat s m (resolvePat sol p1) (resolvePat sol p2)
   E.ChoicePat s m i p -> E.ChoicePat s m i (resolvePat sol p)
   E.AsPat s x p       -> E.AsPat s x (resolvePat sol p)
@@ -138,7 +141,8 @@ resolveExp sol = \case
   E.Let s lds e   -> E.Let s (map (resolveLetDecl sol) lds) (resolveExp sol e)
   E.Case s e brs  -> E.Case s (resolveExp sol e) (map (bimap (resolvePat sol) (resolveRHS sol)) brs)
   E.If s e1 e2 e3 -> E.If s (resolveExp sol e1) (resolveExp sol e2) (resolveExp sol e3)
-  E.Try s e1 p e2 e3 -> E.Try s (resolveExp sol e1) (resolvePat sol p) (resolveExp sol e2) (resolveExp sol e3)
+  E.Try s e1 p e2 xs -> E.Try s (resolveExp sol e1) (resolvePat sol p) (resolveExp sol e2) (map (bimap (resolvePat sol) (resolveRHS sol)) xs)
+  E.Raise s e     -> E.Raise s (resolveExp sol e)
   E.List s es     -> E.List s (map (resolveExp sol) es)
   E.Channel s t   -> E.Channel s (resolveType sol t)
   E.SendType s t  -> E.SendType s (resolveType sol t)

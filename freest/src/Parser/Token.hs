@@ -27,7 +27,7 @@ data Token
   | TkStringLit Span String
   -- Keywords
   | TkModule Span | TkWhere Span | TkImport Span
-  | TkData Span | TkType Span
+  | TkData Span | TkType Span | TkException Span
   | TkLet Span | TkIn Span | TkMutual Span
   | TkCase Span | TkOf Span
   | TkIf Span | TkThen Span | TkElse Span
@@ -40,7 +40,7 @@ data Token
   | TkLParen Span | TkRParen Span | TkLSquare Span | TkRSquare Span | TkRSquarePrime Span
   | TkEqual Span | TkColon Span
   | TkBackslash Span
-  | TkArrow Span | TkArrowButt Span | TkArrowHead Span
+  | TkArrow Span | TkArrowButt Span | TkArrowHead Span | TkLeftArrow Span
   | TkDot Span | TkAt Span | TkHash Span | TkComma Span
   -- Operators
   | TkSemi Span | TkColonColon Span | TkColonColonPrime Span
@@ -126,6 +126,7 @@ instance Located Token where
     TkImport s -> s
     TkData s -> s
     TkType s -> s
+    TkException s -> s
     TkLet s -> s
     TkIn s -> s
     TkMutual s -> s
@@ -161,6 +162,7 @@ instance Located Token where
     TkArrow s -> s
     TkArrowButt s -> s
     TkArrowHead s -> s
+    TkLeftArrow s -> s
     TkDot s -> s
     TkAt s -> s
     TkHash s -> s
@@ -228,6 +230,7 @@ instance Located Token where
     TkImport _ -> TkImport s
     TkData _ -> TkData s
     TkType _ -> TkType s
+    TkException _ -> TkException s
     TkLet _ -> TkLet s
     TkIn _ -> TkIn s
     TkMutual _ -> TkMutual s
@@ -262,6 +265,7 @@ instance Located Token where
     TkArrow _ -> TkArrow s
     TkArrowButt _ -> TkArrowButt s
     TkArrowHead _ -> TkArrowHead s
+    TkLeftArrow _ -> TkLeftArrow s
     TkDot _ -> TkDot s
     TkAt _ -> TkAt s
     TkHash _ -> TkHash s

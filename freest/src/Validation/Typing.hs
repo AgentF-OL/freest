@@ -84,6 +84,21 @@ lookupFunType tctx x = case tctx Map.!? Left x of
   Just t -> return t
   Nothing -> throwE (LacksTypeSig (getSpan x) x)
 
+-- | Looks up all types in the payload of the given exception name, including first
+-- the types of the supertype exceptions.
+lookupAllExceptionTypes :: D.KindedExceptionDecls -> Identifier -> [T.KindedType]
+lookupAllExceptionTypes xdecls ix = case xdecls Map.!? ix of
+  Just (Identifier _ "Exception", tsx) -> tsx
+  Just (iX, tsx) -> lookupAllExceptionTypes xdecls iX ++ tsx
+  Nothing -> []
+
+-- | Checks whether the first exception name is a subexception of the second.
+subexception :: D.KindedExceptionDecls -> Identifier -> Identifier -> Bool
+subexception xdecls ix iX =
+  ix == iX || (ix /= Identifier nullSpan "Exception" && case xdecls Map.!? ix of
+    Just (iX', _) -> subexception xdecls iX' iX
+    Nothing -> False)
+
 -- | The context difference operation. Removes the variables in the second type 
 -- context from the first type context, throwing an error for any strictly
 -- linear variable it encounters. To be used at the end of a scope.
@@ -110,9 +125,10 @@ operandMult tdecls s rest = case normalise tdecls rest of
 -- | Synthesis for expressions. Given kind and type contexts, it synthesizes
 -- the type of an expression, returning its type and the updated type context
 -- without the linear variables consumed in it.
-synth :: D.KindedTypeDecls -> D.KindedDataDecls -> KindCtx -> TypeCtx -> E.KindedExp
+synth :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
+      -> KindCtx -> TypeCtx -> E.KindedExp
       -> Validation (E.KindedExp, T.KindedType, TypeCtx)
-synth tdecls ddecls kctx tctx = \case
+synth tdecls ddecls xdecls kctx tctx = \case
   e@(E.Int s _)    -> pure (e, T.Int s   , tctx)
   e@(E.Float s _)  -> pure (e, T.Float s , tctx)
   e@(E.Char s _)   -> pure (e, T.Char s  , tctx)
@@ -120,11 +136,11 @@ synth tdecls ddecls kctx tctx = \case
   -- Tuples, (e1 ... , en)
   E.Tuple s es -> do
     (es', ts, tctx') <- foldM (\(esi, tsi, tctxi) ei -> do
-        (ei', ti, tctxi') <- synth tdecls ddecls kctx tctxi ei
+        (ei', ti, tctxi') <- synth tdecls ddecls xdecls kctx tctxi ei
         return (List.snoc esi ei', List.snoc tsi ti, tctxi'))
       ([], [], tctx) es
     return (E.Tuple s es', T.Tuple s ts, tctx')
-  E.List s es -> synth tdecls ddecls kctx tctx (foldr (E.Cons s) (E.DCons s (mkNilId s)) es)
+  E.List s es -> synth tdecls ddecls xdecls kctx tctx (foldr (E.Cons s) (E.DCons s (mkNilId s)) es)
   e@(E.DCons s i) -> do
     (t, tctx') <- lookupType kctx tctx (Right i)
     return (e, t, tctx')
@@ -135,9 +151,9 @@ synth tdecls ddecls kctx tctx = \case
     case as of
       [] -> throwE (CannotSynthesiseSelect s' m i)
       (ExpLevel  e : as') -> do
-        (e', u, tctx') <- synth tdecls ddecls kctx tctx e
+        (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
         ui <- Expose.internalChoice tdecls m e u i
-        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' ui as'
+        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' ui as'
         return (E.App s f (ExpLevel e' : as''), t, tctx'')
       (arg : _  ) ->
         throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
@@ -145,9 +161,9 @@ synth tdecls ddecls kctx tctx = \case
     case as of
       [] -> throwE (CannotSynthesiseSendType s t)
       (ExpLevel e : as') -> do
-        (e', u, tctx') <- synth tdecls ddecls kctx tctx e
+        (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
         (a, _, u') <- Expose.typeOutput tdecls e u
-        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' (subs a t u') as'
+        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' (subs a t u') as'
         return (E.App s f (ExpLevel e' : as''), t, tctx'')
       (arg : _) ->
         throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
@@ -155,28 +171,28 @@ synth tdecls ddecls kctx tctx = \case
     case as of
       [] -> throwE (CannotSynthesiseReceiveType s)
       (ExpLevel e : as') -> do
-        (e', u, tctx') <- synth tdecls ddecls kctx tctx e
+        (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
         (a, k, u') <- Expose.typeInput tdecls (Right e) u
         let v = T.AppExists (spanFromTo f e) [(a, k)] u'
-        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' v as'
+        (as'', t, tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' v as'
         return (E.App s f (ExpLevel e' : as''), t, tctx'')
       (arg : _) ->
         throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
   E.App s h as    -> do
-    (h', t, tctx') <- synth tdecls ddecls kctx tctx h
-    (as', u, tctx'') <- checkArgsQL 0 s tdecls ddecls kctx tctx' t as
+    (h', t, tctx') <- synth tdecls ddecls xdecls kctx tctx h
+    (as', u, tctx'') <- checkArgsQL 0 s tdecls ddecls xdecls kctx tctx' t as
     return (E.App s h' as', u, tctx'')
   e@(E.Abs s ps m e') -> synthAbs kctx tctx ps
     where
       synthAbs kctxi tctxi = \case
         [] -> do
-          (e'', t, tctx') <- synth tdecls ddecls kctxi tctxi e'
+          (e'', t, tctx') <- synth tdecls ddecls xdecls kctxi tctxi e'
           return (E.Abs s ps m e'', t, tctx')
         ExpLevel (pi, Nothing) : _ ->
           throwE (CannotSynthesisePat (getSpan pi) pi)
         ExpLevel (pi, Just ti) : ps' -> do
           Kinding.checkProperK ti
-          (kctxi', tctxp) <- checkPat tdecls ddecls kctxi pi ti
+          (kctxi', tctxp) <- checkPat tdecls ddecls xdecls kctxi pi ti
           (e'', ti', tctxi') <- synthAbs kctxi' (Map.union tctxp tctxi) ps'
           tctxi'' <- typeCtxDifference tdecls kctxi' tctxi' tctxp
           checkEquivTypeCtxsFun m tctxi'' tctxi (getSpan e)
@@ -201,53 +217,60 @@ synth tdecls ddecls kctx tctx = \case
                   T.ForallM (spanFromTo φi e') m [φi] ti'
           return (e'', ti'', tctxi')
   E.SectionL s e op ->
-    synth tdecls ddecls kctx tctx (E.App s (sectionOpExp s op) [ExpLevel e])
+    synth tdecls ddecls xdecls kctx tctx (E.App s (sectionOpExp s op) [ExpLevel e])
   E.SectionR s x op e -> do
     let opE = sectionOpExp s op
-    (_, tOp, _) <- synth tdecls ddecls kctx tctx opE
+    (_, tOp, _) <- synth tdecls ddecls xdecls kctx tctx opE
     case normalise tdecls tOp of
       T.AppArrow _ m dom rest -> do
         let body = E.App s opE [ExpLevel (E.Var s x), ExpLevel e]
             q    = K.join m (operandMult tdecls s rest)
-        synth tdecls ddecls kctx tctx (E.Abs s [ExpLevel (E.VarPat s x, Just dom)] q body)
+        synth tdecls ddecls xdecls kctx tctx (E.Abs s [ExpLevel (E.VarPat s x, Just dom)] q body)
       _ -> throwE (CannotSynthesiseSection s op)
   E.Pack s ts e -> throwE (CannotSynthesisePack s e)
   E.Asc s e t -> do
-    (e', tctx') <- check tdecls ddecls kctx tctx e t
+    (e', tctx') <- check tdecls ddecls xdecls kctx tctx e t
     return (E.Asc s e' t, t, tctx')
   E.Let s ds e -> do
-    (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
-    (e', t, tctxe) <- synth tdecls ddecls kctx' tctx' e
+    (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
+    (e', t, tctxe) <- synth tdecls ddecls xdecls kctx' tctx' e
     (E.Let s ds' e', t,) <$> typeCtxDifference tdecls kctx' tctxe tctxds
   e@(E.Case s e' cs@((p1, rhs1) : cs'))   -> do
     -- TODO: detect redundant and incomplete patterns
-    (e'', t, tctx') <- synth tdecls ddecls kctx tctx e'
-    (kctxp1, tctxp1) <- checkPat tdecls ddecls kctx p1 t
-    (rhs1', t1, tctxrhs1) <- synthRHS tdecls ddecls kctxp1 (tctxp1 `Map.union` tctx') (Right e') rhs1
+    (e'', t, tctx') <- synth tdecls ddecls xdecls kctx tctx e'
+    (kctxp1, tctxp1) <- checkPat tdecls ddecls xdecls kctx p1 t
+    (rhs1', t1, tctxrhs1) <- synthRHS tdecls ddecls xdecls kctxp1 (tctxp1 `Map.union` tctx') (Right e') rhs1
     tctx1 <- typeCtxDifference tdecls kctxp1 tctxrhs1 tctxp1
     (unzip -> (cs'', tctxis)) <- forM cs' \(pi, rhsi) -> do
-      (kctxpi, tctxpi) <- checkPat tdecls ddecls kctx pi t
-      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls kctxpi (tctxpi `Map.union` tctx') (Right e') rhsi t1
+      (kctxpi, tctxpi) <- checkPat tdecls ddecls xdecls kctx pi t
+      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls xdecls kctxpi (tctxpi `Map.union` tctx') (Right e') rhsi t1
       ((pi, rhsi') ,) <$> typeCtxDifference tdecls kctxpi tctxrhsi tctxpi
     checkEquivTypeCtxsCase (Right e) (tctx1 : tctxis)
     return (E.Case s e'' ((p1, rhs1') : cs''), t1, tctx1)
   e@(E.If s e1 e2 e3) -> do
-    (e1', tctx1) <- check tdecls ddecls kctx tctx e1 (T.Bool (getSpan e1))
-    (e2', t2, tctx2) <- synth tdecls ddecls kctx tctx1 e2
-    (e3', tctx3) <- check tdecls ddecls kctx tctx1 e3 t2
+    (e1', tctx1) <- check tdecls ddecls xdecls kctx tctx e1 (T.Bool (getSpan e1))
+    (e2', t2, tctx2) <- synth tdecls ddecls xdecls kctx tctx1 e2
+    (e3', tctx3) <- check tdecls ddecls xdecls kctx tctx1 e3 t2
     checkEquivTypeCtxsCase (Right e) [tctx2, tctx3]
     return (E.If s e1' e2' e3', t2, tctx2)
-  e@(E.Try s e1 p e2 e3) -> do
-    (e1', t1, tctx1) <- synth tdecls ddecls kctx tctx e1
-    (kctx', tctxp) <- checkPat tdecls ddecls kctx p t1
-    (e2', t2, tctx2p) <- synth tdecls ddecls kctx' (tctx1 `Map.union` tctxp) e2
-    (e3', tctx3) <- check tdecls ddecls kctx tctx1 e3 t2
+  e@(E.Try s e1 p e2 xs) -> do
+    (e1', t1, tctx1) <- synth tdecls ddecls xdecls kctx tctx e1
+    (kctx', tctxp) <- checkPat tdecls ddecls xdecls kctx p t1
+    (e2', t2, tctx2p) <- synth tdecls ddecls xdecls kctx' (tctx1 `Map.union` tctxp) e2
     tctx2 <- typeCtxDifference tdecls kctx' tctx2p tctxp
-    checkEquivTypeCtxsCase (Right e) [tctx2, tctx3]
-    return (E.Try s e1' p e2' e3', t2, tctx2)
-  e@(E.Raise s) -> do -- forall (a : 1T) -*-> a
+    (unzip -> (xs', tctxis)) <- forM xs \(pi, rhsi) -> do
+      (kctxpi, tctxpi) <- checkPat tdecls ddecls xdecls kctx pi (T.Exception $ getSpan pi)
+      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls xdecls kctxpi (tctx1 `Map.union` tctxpi) (Left $ Right pi) rhsi t2
+      ((pi, rhsi'),) <$> typeCtxDifference tdecls kctxpi tctxrhsi tctxpi
+    checkEquivTypeCtxsCase (Right e) (tctx2 : tctxis)
+    return (E.Try s e1' p e2' xs', t2, tctx2)
+  E.XExp s ix -> pure -- T1 -> ... -> Tn -> T.XName ix
+    (E.XExp s ix, foldr (T.AppArrow s (K.Un s)) (T.XName s (K.ut s) ix) (lookupAllExceptionTypes xdecls ix), tctx)
+  E.Raise s e -> do -- forall (a : 1T) -*-> a
+    (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+    checkSubexception tdecls xdecls (Left e') u (T.Exception $ getSpan e')
     tv <- freshInternal $ mkDefaultVar "a" s
-    return (e, T.AppForall s (K.Un s) [(tv, K.lt s)] (T.Var s (K.lt s) ObjLv tv), tctx)
+    return (E.Raise s e', T.AppForall s (K.Un s) [(tv, K.lt s)] (T.Var s (K.lt s) ObjLv tv), tctx')
   e@(E.Channel s t) -> do
     Kinding.checkChannel t
     pure (e, T.Tuple s [t, T.AppDual s t], tctx)
@@ -262,26 +285,26 @@ synth tdecls ddecls kctx tctx = \case
 -- pattern/expression where the RHS occurs in, for error messages), this 
 -- function synthesizes the type of a RHS, returning its type and the updated
 -- type context without the linear variables consumed in it.
-synthRHS :: D.KindedTypeDecls -> D.KindedDataDecls
+synthRHS :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
          -> KindCtx
          -> TypeCtx
          -> Either (Either Variable E.KindedPat) E.KindedExp
          -> E.RHS Kinded
          -> Validation (E.KindedRHS, T.KindedType, TypeCtx)
-synthRHS tdecls ddecls kctx tctx fep = \case
+synthRHS tdecls ddecls xdecls kctx tctx fep = \case
   E.GuardedRHS ((g1, e1) : ges) ds -> do
     (ds', tctxds, kctx', tctx') <- case ds of
       Nothing -> pure (Nothing, Map.empty, kctx, tctx)
       Just ds -> do
-        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
+        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
         return (Just ds', tctxds, kctx', tctx')
-    (g1', tctxg1) <- check tdecls ddecls kctx' tctx' g1 (T.Bool (getSpan g1))
+    (g1', tctxg1) <- check tdecls ddecls xdecls kctx' tctx' g1 (T.Bool (getSpan g1))
     checkEquivTypeCtxsGuard tctxg1 tctx'
-    (e1', t1, tctxe1) <- synth tdecls ddecls kctx' tctxg1 e1
+    (e1', t1, tctxe1) <- synth tdecls ddecls xdecls kctx' tctxg1 e1
     (unzip -> (ges', tctxes)) <- forM ges \(gi, ei) -> do
-      (gi', tctxgi) <- check tdecls ddecls kctx' tctx' gi (T.Bool (getSpan gi))
+      (gi', tctxgi) <- check tdecls ddecls xdecls kctx' tctx' gi (T.Bool (getSpan gi))
       checkEquivTypeCtxsGuard tctxgi tctx'
-      (ei', tctxei) <- check tdecls ddecls kctx' tctxgi ei t1
+      (ei', tctxei) <- check tdecls ddecls xdecls kctx' tctxgi ei t1
       return ((gi', ei'), tctxei)
     checkEquivTypeCtxsCase fep (tctxe1 : tctxes)
     tctx'' <- typeCtxDifference tdecls kctx' tctxe1 tctxds
@@ -290,18 +313,19 @@ synthRHS tdecls ddecls kctx tctx fep = \case
     (mds', tctxds, kctx', tctx') <- case mds of
       Nothing -> pure (Nothing, Map.empty, kctx, tctx)
       Just ds -> do
-        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
+        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
         return (Just ds', tctxds, kctx', tctx')
-    (e', t, tctx'') <- synth tdecls ddecls kctx' tctx' e
+    (e', t, tctx'') <- synth tdecls ddecls xdecls kctx' tctx' e
     (E.UnguardedRHS e' mds', t,) <$> typeCtxDifference tdecls kctx' tctx'' tctxds
 
 -- | Check-against for expressions. Given kind and type contexts, it checks
 -- whether an expression has a given type, throwing an error if it does not.
 -- Returns the updated type context without the linear variables consumed in 
 -- the expression.
-check :: D.KindedTypeDecls -> D.KindedDataDecls -> KindCtx -> TypeCtx -> E.KindedExp -> T.KindedType
+check :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
+      -> KindCtx -> TypeCtx -> E.KindedExp -> T.KindedType
       -> Validation (E.KindedExp, TypeCtx)
-check tdecls ddecls kctx tctx e t = case e of
+check tdecls ddecls xdecls kctx tctx e t = case e of
   E.Int s _   -> do
     checkEquivTypes tdecls ddecls (Left e) t (T.Int s)
     return (e, tctx)
@@ -319,28 +343,28 @@ check tdecls ddecls kctx tctx e t = case e of
     case normalise tdecls t of
       T.Tuple _ ts | length es == length ts -> do
         (es', tctx') <- foldM (\(esi, tctx') (ei, ti) -> 
-            first (List.snoc esi) <$> check tdecls ddecls kctx tctx' ei ti) 
+            first (List.snoc esi) <$> check tdecls ddecls xdecls kctx tctx' ei ti) 
           ([], tctx) (zip es ts)
         return (E.Tuple s es', tctx')
       _ -> do
-        (_, u, _) <- synth tdecls ddecls kctx tctx e
+        (_, u, _) <- synth tdecls ddecls xdecls kctx tctx e
         throwE (TypeMismatch s t u (Left e))
-  E.List s es -> check tdecls ddecls kctx tctx (foldr (E.Cons s) (E.DCons s (mkNilId s)) es) t
+  E.List s es -> check tdecls ddecls xdecls kctx tctx (foldr (E.Cons s) (E.DCons s (mkNilId s)) es) t
   E.DCons s i      -> do
     (u,tctx') <- lookupType kctx tctx (Right i)
     --   checkEquivTypes tdecls ddecls (Left e) t u >> return (e, tctx') -- no bare-head app inference
-    checkApp tdecls ddecls kctx e s e u tctx' [] t                       -- bare-head app inference
+    checkApp tdecls ddecls xdecls kctx e s e u tctx' [] t                       -- bare-head app inference
   E.Var s x       -> do
     (u, tctx') <- lookupType kctx tctx (Left x)
     --   checkEquivTypes tdecls ddecls (Left e) t u >> return (e, tctx') -- no bare-head app inference
-    checkApp tdecls ddecls kctx e s e u tctx' [] t                       -- bare-head app inference
+    checkApp tdecls ddecls xdecls kctx e s e u tctx' [] t                       -- bare-head app inference
   E.App s h@(E.Select s' m i) args ->
     case args of
       [] -> throwE (CannotSynthesiseSelect s' m i)
       (ExpLevel  e' : args') -> do
-        (e'', u, tctx') <- synth tdecls ddecls kctx tctx e'
+        (e'', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e'
         ui <- Expose.internalChoice tdecls m e' u i
-        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' ui args'
+        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' ui args'
         checkEquivTypes tdecls ddecls (Left e) t t'
         return (E.App s h (ExpLevel e'' : args''), tctx'')
       (arg : _  ) ->
@@ -349,9 +373,9 @@ check tdecls ddecls kctx tctx e t = case e of
     case args of
       [] -> throwE (CannotSynthesiseSendType s' u)
       (ExpLevel e' : args') -> do
-        (e'', v, tctx') <- synth tdecls ddecls kctx tctx e'
+        (e'', v, tctx') <- synth tdecls ddecls xdecls kctx tctx e'
         (a, _, v') <- Expose.typeOutput tdecls e' v
-        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' (subs a u v') args'
+        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' (subs a u v') args'
         checkEquivTypes tdecls ddecls (Left e) t t'
         return (E.App s h (ExpLevel e'' : args''), tctx'')
       (arg : _) ->
@@ -360,40 +384,40 @@ check tdecls ddecls kctx tctx e t = case e of
     case args of
       [] -> throwE (CannotSynthesiseReceiveType s)
       (ExpLevel e' : args') -> do
-        (e'', u, tctx') <- synth tdecls ddecls kctx tctx e'
+        (e'', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e'
         (a, k, u') <- Expose.typeInput tdecls (Right e') u
         let v = T.AppExists (spanFromTo h e') [(a, k)] u'
-        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls kctx tctx' v args'
+        (args'', t', tctx'') <- checkArgsQL 1 s tdecls ddecls xdecls kctx tctx' v args'
         checkEquivTypes tdecls ddecls (Left e) t t'
         return (E.App s h (ExpLevel e'' : args''), tctx'')
       (arg : _) ->
         throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
   E.App s h args -> do
-    (h', t', tctx') <- synth tdecls ddecls kctx tctx h
-    checkApp tdecls ddecls kctx e s h' t' tctx' args t
+    (h', t', tctx') <- synth tdecls ddecls xdecls kctx tctx h
+    checkApp tdecls ddecls xdecls kctx e s h' t' tctx' args t
   E.Abs s pars m e' -> do
-    checkFun tdecls ddecls kctx tctx (Right e) pars (Just m) (E.UnguardedRHS e' Nothing) t >>= \case
+    checkFun tdecls ddecls xdecls kctx tctx (Right e) pars (Just m) (E.UnguardedRHS e' Nothing) t >>= \case
       (E.UnguardedRHS e'' Nothing, tctx') -> return (E.Abs s pars m e'', tctx')
       _ -> internalError "elaborated abstraction cannot be guarded"
   E.SectionL s e' op ->
-    check tdecls ddecls kctx tctx (E.App s (sectionOpExp s op) [ExpLevel e']) t
+    check tdecls ddecls xdecls kctx tctx (E.App s (sectionOpExp s op) [ExpLevel e']) t
   E.SectionR s x op e' -> do
     let opE  = sectionOpExp s op
         body = E.App s opE [ExpLevel (E.Var s x), ExpLevel e']
-    (_, tOp, _) <- synth tdecls ddecls kctx tctx opE
+    (_, tOp, _) <- synth tdecls ddecls xdecls kctx tctx opE
     let q = case normalise tdecls tOp of
               T.AppArrow _ m _ rest -> K.join m (operandMult tdecls s rest)
               _                     -> K.Un s
-    check tdecls ddecls kctx tctx (E.Abs s [ExpLevel (E.VarPat s x, Nothing)] q body) t
+    check tdecls ddecls xdecls kctx tctx (E.Abs s [ExpLevel (E.VarPat s x, Nothing)] q body) t
   E.Pack s ts e' ->
     case normalise tdecls t of
       T.AppExists _ aks t' -> first (E.Pack s ts) <$> checkPack ts aks t'
         where
         checkPack = \cases
           [] [] u ->
-            check tdecls ddecls kctx tctx e' u
+            check tdecls ddecls xdecls kctx tctx e' u
           [] aksi@((ai, _) : _) u ->
-            check tdecls ddecls kctx tctx e' (T.AppExists (spanFromTo ai u) aksi u)
+            check tdecls ddecls xdecls kctx tctx e' (T.AppExists (spanFromTo ai u) aksi u)
           tsi@(ti : _) [] u ->
             case normalise tdecls u of
               T.AppExists _ bks u' -> checkPack tsi bks u'
@@ -404,36 +428,45 @@ check tdecls ddecls kctx tctx e t = case e of
       _ -> throwE (TypeMismatchExists s t (Right e'))
   E.Asc s e u -> do
     checkEquivTypes tdecls ddecls (Left e) t u
-    (e', tctx') <- check tdecls ddecls kctx tctx e u
+    (e', tctx') <- check tdecls ddecls xdecls kctx tctx e u
     return (E.Asc s e' u, tctx')
   E.Let s ds e' -> do
-    (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
-    (e'', tctx'') <- check tdecls ddecls kctx' tctx' e' t
+    (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
+    (e'', tctx'') <- check tdecls ddecls xdecls kctx' tctx' e' t
     (E.Let s ds' e'',) <$> typeCtxDifference tdecls kctx' tctx'' tctxds
   E.Case s e' psrhss -> do
-    (e'', u, tctx') <- synth tdecls ddecls kctx tctx e'
+    (e'', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e'
     (unzip -> (psrhss', tctxs)) <- forM psrhss \(pi, rhsi) -> do
-      (kctxpi, tctxpi) <- checkPat tdecls ddecls kctx pi u
+      (kctxpi, tctxpi) <- checkPat tdecls ddecls xdecls kctx pi u
       let kctx' = kctxpi `Map.union` kctx
-      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls kctx' (tctxpi `Map.union` tctx') (Right e) rhsi t
+      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls xdecls kctx' (tctxpi `Map.union` tctx') (Right e) rhsi t
       ((pi, rhsi'),) <$> typeCtxDifference tdecls kctx' tctxrhsi tctxpi
     checkEquivTypeCtxsCase (Right e) tctxs
     return (E.Case s e'' psrhss', head tctxs)
   E.If s e1 e2 e3 -> do
-    (e1', tctx1) <- check tdecls ddecls kctx tctx  e1 (T.Bool s)
-    (e2', tctx2) <- check tdecls ddecls kctx tctx1 e2 t
-    (e3', tctx3) <- check tdecls ddecls kctx tctx1 e3 t
+    (e1', tctx1) <- check tdecls ddecls xdecls kctx tctx  e1 (T.Bool s)
+    (e2', tctx2) <- check tdecls ddecls xdecls kctx tctx1 e2 t
+    (e3', tctx3) <- check tdecls ddecls xdecls kctx tctx1 e3 t
     checkEquivTypeCtxsCase (Right e) [tctx2, tctx3]
     return (E.If s e1' e2' e3', tctx2)
-  E.Try s e1 p e2 e3 -> do
-    (e1', t1, tctx1) <- synth tdecls ddecls kctx tctx e1
-    (kctx', tctxp) <- checkPat tdecls ddecls kctx p t1
-    (e2', tctx2p) <- check tdecls ddecls kctx' (tctx1 `Map.union` tctxp) e2 t
-    (e3', tctx3) <- check tdecls ddecls kctx tctx1 e3 t
+  E.Try s e1 p e2 xs -> do
+    (e1', t1, tctx1) <- synth tdecls ddecls xdecls kctx tctx e1
+    (kctx', tctxp) <- checkPat tdecls ddecls xdecls kctx p t1
+    (e2', tctx2p) <- check tdecls ddecls xdecls kctx' (tctx1 `Map.union` tctxp) e2 t
     tctx2 <- typeCtxDifference tdecls kctx' tctx2p tctxp
-    checkEquivTypeCtxsCase (Right e) [tctx2, tctx3]
-    return (E.Try s e1' p e2' e3', tctx2)
-  e@(E.Raise s) -> pure (e, tctx)
+    (unzip -> (xs', tctxis)) <- forM xs \(pi, rhsi) -> do
+      (kctxpi, tctxpi) <- checkPat tdecls ddecls xdecls kctx pi (T.Exception $ getSpan pi)
+      (rhsi', tctxrhsi) <- checkRHS tdecls ddecls xdecls kctxpi (tctx1 `Map.union` tctxpi) (Left $ Right pi) rhsi t
+      ((pi, rhsi'),) <$> typeCtxDifference tdecls kctxpi tctxrhsi tctxpi
+    checkEquivTypeCtxsCase (Right e) (tctx2 : tctxis)
+    return (E.Try s e1' p e2' xs', tctx2)
+  E.XExp s ix -> do
+    (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+    checkApp tdecls ddecls xdecls kctx e s e' u tctx' [] t
+  E.Raise s e -> do
+    (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+    checkSubexception tdecls xdecls (Left e') u (T.Exception $ getSpan e')
+    return (E.Raise s e', tctx')
   E.Channel s u -> do
     Kinding.checkChannel u
     case normalise tdecls t of
@@ -442,7 +475,7 @@ check tdecls ddecls kctx tctx e t = case e of
         checkEquivTypes tdecls ddecls (Left e) (T.AppDual (getSpan u) u) t2
         return (e, tctx)
       _ -> do
-        (_, u, _) <- synth tdecls ddecls kctx tctx e
+        (_, u, _) <- synth tdecls ddecls xdecls kctx tctx e
         throwE (TypeMismatch s t u (Left e))
   E.Select s mi i -> do
     case normalise tdecls t of
@@ -482,9 +515,10 @@ check tdecls ddecls kctx tctx e t = case e of
 -- are in scope in subsequent declarations. It returns two contexts: one
 -- containing only the bindings introduced by the declarations, and the
 -- type context given initially, updated with the new bindings.
-checkDecls :: D.KindedTypeDecls -> D.KindedDataDecls -> KindCtx -> TypeCtx -> [E.LetDecl Kinded]
+checkDecls :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
+           -> KindCtx -> TypeCtx -> [E.LetDecl Kinded]
            -> Validation ([E.LetDecl Kinded], TypeCtx, KindCtx, TypeCtx)
-checkDecls tdecls ddecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
+checkDecls tdecls ddecls xdecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
   where
     checkDecl (ds, tctxds, kctxi, tctxi) = \case
       d@(E.TypeSig xs t) -> do
@@ -497,7 +531,7 @@ checkDecls tdecls ddecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
                )
       E.ValDef p@(E.VarPat _ x) rhs -- TODO: generalize for all pats, using something like patType :: Pat -> Maybe Type
         | Just u <- tctxi Map.!? Left x -> do
-            (rhs', tctx'') <- checkRHS tdecls ddecls kctxi tctxi (Left (Right p)) rhs u
+            (rhs', tctx'') <- checkRHS tdecls ddecls xdecls kctxi tctxi (Left (Right p)) rhs u
             let tctxp = Map.singleton (Left x) u
             return ( List.snoc ds (E.ValDef p rhs')
                    , tctxp `Map.union` tctxds
@@ -505,8 +539,8 @@ checkDecls tdecls ddecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
                    , tctxp `Map.union` tctx''
                    )
       E.ValDef p rhs -> do
-        (rhs', trhs, tctx'') <- synthRHS tdecls ddecls kctxi tctxi (Left (Right p)) rhs
-        (kctxp, tctxp) <- checkPat tdecls ddecls kctxi p trhs
+        (rhs', trhs, tctx'') <- synthRHS tdecls ddecls xdecls kctxi tctxi (Left (Right p)) rhs
+        (kctxp, tctxp) <- checkPat tdecls ddecls xdecls kctxi p trhs
         forM_ (Map.assocs tctxp) \case
           (Left x, t) -> forM_ (tctxi Map.!? Left x) \u ->
             checkEquivTypes tdecls ddecls (Left (E.Var (getSpan x) x)) u t
@@ -519,7 +553,7 @@ checkDecls tdecls ddecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
       E.FnDef f psrhss -> do
         t <- lookupFunType tctxi f
         (unzip -> (psrhss', tctxs)) <- forM psrhss \(psj, rhsj) ->
-          first (psj,) <$> checkFun tdecls ddecls kctxi tctxi (Left f) (prepareParams psj) Nothing rhsj t
+          first (psj,) <$> checkFun tdecls ddecls xdecls kctxi tctxi (Left f) (prepareParams psj) Nothing rhsj t
         checkEquivTypeCtxsCase (Left (Left f)) tctxs
         return ( List.snoc ds (E.FnDef f psrhss')
                , tctxds
@@ -535,7 +569,7 @@ checkDecls tdecls ddecls kctx tctx = foldM checkDecl ([], Map.empty, kctx, tctx)
           E.TypeSig xs t | Kinding.isRestricted t ->
             forM_ xs \x -> throwE (RestrictedFunInMutual (getSpan x) x t)
           _ -> return ()
-        (ds'', tctxds', kctxi', tctx') <- checkDecls tdecls ddecls kctxi tctxi (sigs ++ fndefs)
+        (ds'', tctxds', kctxi', tctx') <- checkDecls tdecls ddecls xdecls kctxi tctxi (sigs ++ fndefs)
         return (List.snoc ds (E.Mutual ds''), Map.union tctxds' tctxds, kctxi', tctx')
 
 
@@ -557,23 +591,25 @@ checkInstBaseKind sp t = go (T.kindOf t)
 
 -- | Check a (synthesised) head applied to a possibly empty
 -- argument list against the expected type.
-checkApp :: D.KindedTypeDecls -> D.KindedDataDecls -> KindCtx -> E.KindedExp -> Span
+checkApp :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls -> KindCtx -> E.KindedExp -> Span
          -> E.KindedExp -> T.KindedType -> TypeCtx
          -> [Level E.KindedExp T.KindedType K.Multiplicity] -> T.KindedType
          -> Validation (E.KindedExp, TypeCtx)
-checkApp tdecls ddecls kctx e s h' t' tctx' args t = do
+checkApp tdecls ddecls xdecls kctx e s h' t' tctx' args t = do
   let inst = case normalise tdecls t of
         T.AppForall{} -> instantiate
         T.ForallM{}   -> instantiate
         _             -> instantiateResult
-  (args', mcs, kivs, us, t'') <- inst s 0 tdecls ddecls kctx tctx' t' args
+  (args', mcs, kivs, us, t'') <- inst s 0 tdecls ddecls xdecls kctx tctx' t' args
   (mcs', θ') <- LTI.match e tdecls t t''
   θ <- LMI.solveMultConstraints (mcs ++ mcs') >>= \case
     Left (LMI.MultEquation l ol r or') -> throwE (CannotSatisfyMultConstraint s l ol r or')
     Right θ''   -> return (θ'' <> θ')
   forM_ kivs \(k, w) -> checkInstBaseKind s (LI.applySubs θ w) k
-  checkEquivTypes tdecls ddecls (Left e) (LI.applySubs θ t) (LI.applySubs θ t'')
-  (args'', tctx'') <- checkValArgs tdecls ddecls kctx θ tctx' args' us
+  case (normalise tdecls t'', normalise tdecls t) of
+      (T.XName _ _ ix, T.XName _ _ iX) -> checkSubexception tdecls xdecls (Left e) t'' t
+      _ -> checkEquivTypes tdecls ddecls (Left e) (LI.applySubs θ t'') (LI.applySubs θ t)
+  (args'', tctx'') <- checkValArgs tdecls ddecls xdecls kctx θ tctx' args' us
   return (if null args'' then h' else E.App s h' args'', tctx'')
 
 -- | Check function arguments while inferring type and multiplicity applications
@@ -582,6 +618,7 @@ checkArgsQL :: Int
             -> Span
             -> D.KindedTypeDecls
             -> D.KindedDataDecls
+            -> D.KindedExceptionDecls
             -> KindCtx
             -> TypeCtx
             -> T.KindedType
@@ -589,34 +626,34 @@ checkArgsQL :: Int
             -> Validation ( [Level (E.Exp Kinded) T.KindedType K.Multiplicity]
                           , T.KindedType
                           , TypeCtx)
-checkArgsQL i s tdecls ddecls kctx tctx t args = do
-  (args', mcs, kivs, us, t') <- instantiate s i tdecls ddecls kctx tctx t args
+checkArgsQL i s tdecls ddecls xdecls kctx tctx t args = do
+  (args', mcs, kivs, us, t') <- instantiate s i tdecls ddecls xdecls kctx tctx t args
   θ <- LMI.solveMultConstraints mcs >>= \case
     Left (LMI.MultEquation l ol r or') -> throwE (CannotSatisfyMultConstraint s l ol r or')
     Right θ     -> return θ
   forM_ kivs \(k, t) -> checkInstBaseKind s (LI.applySubs θ t) k
-  (args'', tctx') <- checkValArgs tdecls ddecls kctx θ tctx args' us
+  (args'', tctx') <- checkValArgs tdecls ddecls xdecls kctx θ tctx args' us
   return (args'', LI.applySubs θ t', tctx')
 
 -- | Check value arguments agains a list of types, applying a substitution to
 -- the types. The substitution is also used to substitute variables in non-value
 -- arguments.
-checkValArgs :: D.KindedTypeDecls -> D.KindedDataDecls
+checkValArgs :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
              -> KindCtx 
              -> LI.Substitution 
              -> TypeCtx
              -> [Level (E.Exp Kinded) T.KindedType K.Multiplicity] 
              -> [T.KindedType]
              -> Validation ([Level (E.Exp Kinded) T.KindedType K.Multiplicity], TypeCtx)
-checkValArgs tdecls ddecls kctx θ tctxi = \cases
+checkValArgs tdecls ddecls xdecls kctx θ tctxi = \cases
   [] [] -> return ([], tctxi)
   (ExpLevel  ei : argsi) (ui : usi) -> do
-    (ei', tctxi') <- check tdecls ddecls kctx tctxi ei (LI.applySubs θ ui)
-    first (ExpLevel ei' :) <$> checkValArgs tdecls ddecls kctx θ tctxi' argsi usi
+    (ei', tctxi') <- check tdecls ddecls xdecls kctx tctxi ei (LI.applySubs θ ui)
+    first (ExpLevel ei' :) <$> checkValArgs tdecls ddecls xdecls kctx θ tctxi' argsi usi
   (TypeLevel ti : argsi) usi ->
-    first (TypeLevel (LI.applySubs θ ti) :) <$> checkValArgs tdecls ddecls kctx θ tctxi argsi usi
+    first (TypeLevel (LI.applySubs θ ti) :) <$> checkValArgs tdecls ddecls xdecls kctx θ tctxi argsi usi
   (MultLevel m : argsi) usi ->
-    first (MultLevel (LI.applySubsMult θ m) :) <$> checkValArgs tdecls ddecls kctx θ tctxi argsi usi
+    first (MultLevel (LI.applySubsMult θ m) :) <$> checkValArgs tdecls ddecls xdecls kctx θ tctxi argsi usi
   args us -> internalError ("instantiation argument/type mismatch: " ++ show args ++ "/" ++ show us)
 
 -- | Check for functions. Simultaneously walks down a list of parameters and 
@@ -625,7 +662,7 @@ checkValArgs tdecls ddecls kctx θ tctxi = \cases
 -- more parameters, the RHS is checked against the type and the resulting type
 -- context is returned. If a multiplicity is provided (e.g., that of a lambda 
 -- expression), then it is checked against each of the function types inspected.
-checkFun :: D.KindedTypeDecls -> D.KindedDataDecls
+checkFun :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
          -> KindCtx
          -> TypeCtx
          -> Either Variable (E.Exp Kinded)
@@ -634,14 +671,14 @@ checkFun :: D.KindedTypeDecls -> D.KindedDataDecls
          -> E.KindedRHS
          -> T.KindedType
          -> Validation (E.KindedRHS, TypeCtx)
-checkFun tdecls ddecls kctx tctx fe ps mm rhs t = checkFun' 0 kctx tctx ps t
+checkFun tdecls ddecls xdecls kctx tctx fe ps mm rhs t = checkFun' 0 kctx tctx ps t
   where
     checkFun' :: Int -> KindCtx -> TypeCtx -> [Level (E.KindedPat, Maybe T.KindedType) (Variable, Maybe K.Kind) Variable] -> T.KindedType -> Validation (E.KindedRHS, TypeCtx)
     checkFun' i kctxi tctxi ps' t' =
       case (ps', normalise tdecls t') of
         -- no more parameters, check RHS
         ([], t') -> do
-          checkRHS tdecls ddecls kctxi tctxi fpe rhs t'
+          checkRHS tdecls ddecls xdecls kctxi tctxi fpe rhs t'
         -- regular cases
         (TypeLevel (ai, mki) : ps'', T.AppForall s' m ((a, k) : aks) u) -> do
           ki <- case mki of
@@ -670,7 +707,7 @@ checkFun tdecls ddecls kctx tctx fe ps mm rhs t = checkFun' 0 kctx tctx ps t
                        m (Origin (getSpan m))
                        m' (Origin (getSpan m')))
             Nothing -> return ()
-          (kctxp, tctxp) <- checkPat tdecls ddecls kctxi pi u
+          (kctxp, tctxp) <- checkPat tdecls ddecls xdecls kctxi pi u
           let kctxi' = Map.union kctxp kctxi
           (rhs', tctxi') <- checkFun' (i + 1) kctxi' (Map.union tctxp tctxi) ps'' v
           tctxi'' <- typeCtxDifference tdecls kctxi' tctxi' tctxp
@@ -709,12 +746,12 @@ checkFun tdecls ddecls kctx tctx fe ps mm rhs t = checkFun' 0 kctx tctx ps t
 -- | Check-against for patterns. Given a kind context, it checks whether a 
 -- pattern can match a given type, throwing an error if it cannot. It returns a 
 -- type context containing exclusively the variables introduced in the pattern.
-checkPat :: D.KindedTypeDecls -> D.KindedDataDecls
+checkPat :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
          -> KindCtx
          -> E.KindedPat
          -> T.KindedType
          -> Validation (KindCtx, TypeCtx) -- ????
-checkPat tdecls ddecls kctx p t = case p of
+checkPat tdecls ddecls xdecls kctx p t = case p of
   -- 0
   E.IntPat    s _   -> do
     checkEquivTypes tdecls ddecls (Right p) t (T.Int s)
@@ -740,9 +777,9 @@ checkPat tdecls ddecls kctx p t = case p of
       t' -> throwE (TypeMismatchExists (getSpan p) t (Left p))
     where
       checkPackPat kctx' u = \cases
-        [] [] -> checkPat tdecls ddecls kctx' p u
+        [] [] -> checkPat tdecls ddecls xdecls kctx' p u
         [] bks@((b, _) : _) ->
-          checkPat tdecls ddecls kctx' p (T.AppExists (spanFromTo b u) bks u)
+          checkPat tdecls ddecls xdecls kctx' p (T.AppExists (spanFromTo b u) bks u)
         aks@((a, k) : _) [] -> case normalise tdecls u of
           u'@(T.AppExists _ bks u'') -> checkPackPat kctx' u'' aks bks
           u' -> throwE (TypeMismatchExists (spanFromTo a p) u
@@ -762,8 +799,8 @@ checkPat tdecls ddecls kctx p t = case p of
   E.ConsPat s p1 p2 ->
     case normalise tdecls t of
       t'@(T.List s t'') -> do
-        (kctx' , tctxp1) <- checkPat tdecls ddecls kctx p1 t''
-        (kctx'', tctxp2) <- checkPat tdecls ddecls kctx' p2 t'
+        (kctx' , tctxp1) <- checkPat tdecls ddecls xdecls kctx p1 t''
+        (kctx'', tctxp2) <- checkPat tdecls ddecls xdecls kctx' p2 t'
         return (kctx'', Map.union tctxp1 tctxp2)
       t' -> throwE (TypeMismatchList (getSpan p) t' (Right p))
   -- (p1 ... , pn)
@@ -771,7 +808,7 @@ checkPat tdecls ddecls kctx p t = case p of
     case normalise tdecls t of
       t'@(T.Tuple s ts) -> do
         foldM (\(kctx', tctxi) (pi, ti) ->
-            second (Map.union tctxi) <$> checkPat tdecls ddecls kctx' pi ti)
+            second (Map.union tctxi) <$> checkPat tdecls ddecls xdecls kctx' pi ti)
           (kctx, Map.empty) (zip ps ts)
       t' -> throwE (TypeMismatchTuple (getSpan p) (length ps) t' (Right p))
   -- (C p1 ... pn)
@@ -791,11 +828,20 @@ checkPat tdecls ddecls kctx p t = case p of
         let (lts', lps) = (length ts', length ps)
         when (lts' /= lps) (throwE (DConsPatArgMismatch (getSpan p) i lts' lps))
         foldM (\(kctx', tctxi) (pi, ti) ->
-            second (Map.union tctxi) <$> checkPat tdecls ddecls kctx' pi ti)
+            second (Map.union tctxi) <$> checkPat tdecls ddecls xdecls kctx' pi ti)
           (kctx, Map.empty) (zip ps ts')
       t' -> throwE
         (TypeMismatch (getSpan p) t
           (T.AppDName (getSpan i) k i' (map (\(a, k) -> setSpan (getSpan i) (T.fromVariable ObjLv a k)) aks)) (Right p))
+  -- (#Exception p1 ... pn)
+  E.XPat s ix ps -> do
+    checkSubexception tdecls xdecls (Right p) (T.toException s (Right ix)) t
+    let ts = lookupAllExceptionTypes xdecls ix
+    let (lts, lps) = (length ts, length ps)
+    unless (lts == lps) $ throwE $ ExceptionArgMismatch s ix lts lps
+    foldM (\(kctx', tctxi) (pi, ti) ->
+        second (Map.union tctxi) <$> checkPat tdecls ddecls xdecls kctx' pi ti)
+      (kctx, Map.empty) (zip ps ts)
   -- Wait
   E.WaitPat s -> do
     Expose.wait tdecls p t
@@ -803,45 +849,45 @@ checkPat tdecls ddecls kctx p t = case p of
   -- ?p; p and *?p; p
   E.InPat s m p1 p2 -> do
     (t1, t2) <- Expose.input tdecls m (Left p) t
-    (kctx' , tctxp1) <- checkPat tdecls ddecls kctx p1 t1
-    (kctx'', tctxp2) <- checkPat tdecls ddecls kctx' p2 t2
+    (kctx' , tctxp1) <- checkPat tdecls ddecls xdecls kctx p1 t1
+    (kctx'', tctxp2) <- checkPat tdecls ddecls xdecls kctx' p2 t2
     return (kctx'', Map.union tctxp1 tctxp2)
   -- ?type a. p
   E.TypeInPat s (a, k) p' -> do
     (b, k', t') <- Expose.typeInput tdecls (Left p) t
     Kinding.checkK (T.fromVariable ObjLv a k') k
-    checkPat tdecls ddecls (Map.insert (Left a) k' kctx) p' (subs b (T.fromVariable ObjLv a k') t')
+    checkPat tdecls ddecls xdecls (Map.insert (Left a) k' kctx) p' (subs b (T.fromVariable ObjLv a k') t')
   -- (&C p) and (*&C p)
   E.ChoicePat s m i p' -> do
     ti <- Expose.externalChoice tdecls m p t i
-    checkPat tdecls ddecls kctx p' ti
+    checkPat tdecls ddecls xdecls kctx p' ti
   -- x@p
   E.AsPat s x p'     -> do
     when (Kinding.isRestricted t) (throwE (NonLinPat s p t))
-    second (Map.insert (Left x) t) <$> checkPat tdecls ddecls kctx p' t
+    second (Map.insert (Left x) t) <$> checkPat tdecls ddecls xdecls kctx p' t
 
 -- | Check-against for RHSs. Given kind and type contexts (and the 
 -- pattern/expression where the RHS occurs in, for error messages), this 
 -- function checks the type of a RHS against a given type, returning the 
 -- updated type context without the linear variables consumed in it.
-checkRHS :: D.KindedTypeDecls -> D.KindedDataDecls
+checkRHS :: D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
          -> KindCtx
          -> TypeCtx
          -> Either (Either Variable E.KindedPat) E.KindedExp
          -> E.KindedRHS
          -> T.KindedType
          -> Validation (E.KindedRHS, TypeCtx)
-checkRHS tdecls ddecls kctx tctx ep rhs t = case rhs of
+checkRHS tdecls ddecls xdecls kctx tctx ep rhs t = case rhs of
   E.GuardedRHS ges mds -> do
     (mds', tctxds, kctx', tctx')  <- case mds of
       Nothing -> pure (Nothing, Map.empty, kctx, tctx)
       Just ds -> do
-        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
+        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
         return (Just ds', tctxds, kctx', tctx')
     (unzip -> (ges', tctxes)) <- forM ges \(gj, ej) -> do
-      (gj', tctxgj) <- check tdecls ddecls kctx' tctx' gj (T.Bool (getSpan gj))
+      (gj', tctxgj) <- check tdecls ddecls xdecls kctx' tctx' gj (T.Bool (getSpan gj))
       checkEquivTypeCtxsGuard tctxgj tctx'
-      (ej', tctxej) <- check tdecls ddecls kctx' tctxgj ej t
+      (ej', tctxej) <- check tdecls ddecls xdecls kctx' tctxgj ej t
       return ((gj', ej'), tctxej)
     checkEquivTypeCtxsCase ep tctxes
     (E.GuardedRHS ges' mds',) <$> typeCtxDifference tdecls kctx' (head tctxes) tctxds
@@ -849,9 +895,9 @@ checkRHS tdecls ddecls kctx tctx ep rhs t = case rhs of
     (mds', tctxds, kctx', tctx')  <- case mds of
       Nothing -> pure (Nothing, Map.empty, kctx, tctx)
       Just ds -> do
-        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls kctx tctx ds
+        (ds', tctxds, kctx', tctx') <- checkDecls tdecls ddecls xdecls kctx tctx ds
         return (Just ds', tctxds, kctx', tctx')
-    (e', tctx'') <- check tdecls ddecls kctx' tctx' e t
+    (e', tctx'') <- check tdecls ddecls xdecls kctx' tctx' e t
     (E.UnguardedRHS e' mds',) <$> typeCtxDifference tdecls kctx' tctx'' tctxds
 
 -- | Type equivalence. Checks if two types are equivalent, throwing an error
@@ -864,6 +910,18 @@ checkEquivTypes :: D.KindedTypeDecls -> D.KindedDataDecls
 checkEquivTypes tdecls ddecls eop t1 t2 =
   unless (equivalent tdecls t1 t2) $
     throwE (TypeMismatch (getSpan eop) t1 t2 eop)
+
+-- | Exception subtyping. Checks if two types are exceptions and the first is a subexception of the second.
+-- An expression or pattern is provided to locate the error.
+checkSubexception :: D.KindedTypeDecls -> D.KindedExceptionDecls -> Either E.KindedExp E.KindedPat
+                  -> T.KindedType -> T.KindedType
+                  -> Validation ()
+checkSubexception tdecls xdecls eop tx tX =
+  case (normalise tdecls tx, normalise tdecls tX) of
+    (T.XName _ _ ix, T.XName _ _ iX) ->
+      unless (subexception xdecls ix iX) $
+        throwE (TypeMismatchException (getSpan eop) ix iX)
+    _ -> throwE (TypeMismatch (getSpan eop) tX tx eop)
 
 -- | Type context equivalence. Checks if two type contexts contain the same
 -- variables and constructors, throwing an error if they do not. An expression
@@ -922,6 +980,7 @@ instantiate, instantiateResult
             -> Int
             -> D.KindedTypeDecls
             -> D.KindedDataDecls
+            -> D.KindedExceptionDecls
             -> KindCtx
             -> TypeCtx
             -> T.KindedType
@@ -935,12 +994,13 @@ instantiateWith :: Bool
             -> Int
             -> D.KindedTypeDecls
             -> D.KindedDataDecls
+            -> D.KindedExceptionDecls
             -> KindCtx
             -> TypeCtx
             -> T.KindedType
             -> [Level E.KindedExp T.KindedType K.Multiplicity]
             -> Validation ([Level E.KindedExp T.KindedType K.Multiplicity], LMI.MultConstraints, [(K.Kind, T.KindedType)], [T.KindedType], T.KindedType)
-instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
+instantiateWith instResult useSpan i tdecls ddecls xdecls kctx tctx t1 args = do
   (args', mcs, kivs, θ, us, t2) <- instantiate' i t1 [] args
   let kivs' = map (second (LI.applySubs θ)) kivs
       mcs'  = flip concatMap kivs' \(k, t) -> LMI.kindSubConstraints (T.kindOf t) k
@@ -997,19 +1057,19 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
           quickLook :: E.Exp Kinded -> T.KindedType -> Validation (LMI.MultConstraints, LI.Substitution)
           quickLook = \cases
             e@E.Tuple{} _ -> do
-              (_, t2, tctx') <- synth tdecls ddecls kctx tctx e
-              (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
+              (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+              (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 []
               LTI.match e tdecls t1 t3
             e@E.List{} _ -> do
-              (_, t2, tctx') <- synth tdecls ddecls kctx tctx e
-              (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
+              (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+              (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 []
               LTI.match e tdecls t1 t3
             e@(E.App s f@(E.Select s' m i) args) t1 -> case args of
               [] -> throwE (CannotSynthesiseSelect s' m i)
               (ExpLevel  e : args') -> do
-                (_, u1, tctx') <- synth tdecls ddecls kctx tctx e
+                (_, u1, tctx') <- synth tdecls ddecls xdecls kctx tctx e
                 t2 <- Expose.internalChoice tdecls m e u1 i
-                (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls kctx tctx' t2 args'
+                (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls xdecls kctx tctx' t2 args'
                 LTI.match e tdecls t1 t3
               (arg : _) -> 
                 throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
@@ -1017,9 +1077,9 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
               case args of
                 [] -> throwE (CannotSynthesiseSendType s' t0)
                 (ExpLevel e : args') -> do
-                  (_, u1, tctx') <- synth tdecls ddecls kctx tctx e
+                  (_, u1, tctx') <- synth tdecls ddecls xdecls kctx tctx e
                   (a, _, t2) <- Expose.typeOutput tdecls e u1
-                  (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls kctx tctx' (subs a t0 t2) args'
+                  (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls xdecls kctx tctx' (subs a t0 t2) args'
                   LTI.match e tdecls t1 t3
                 (arg : _) ->
                   throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
@@ -1027,23 +1087,23 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
               case args of
                 [] -> throwE (CannotSynthesiseReceiveType s)
                 (ExpLevel e : args') -> do
-                  (_, u1, tctx') <- synth tdecls ddecls kctx tctx e
+                  (_, u1, tctx') <- synth tdecls ddecls xdecls kctx tctx e
                   (a, k, u1') <- Expose.typeInput tdecls (Right e) u1
                   let t2 = T.AppExists (spanFromTo f e) [(a, k)] u1'
-                  (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls kctx tctx' t2 args'
+                  (_, _, _, _, t3) <- instantiate s 1 tdecls ddecls xdecls kctx tctx' t2 args'
                   LTI.match e tdecls t1 t3
                 (arg : _) ->
                   throwE (UnexpectedArg (getSpan arg) 1 (ExpLevel Nothing) arg)
             e@(E.App _ h args) t1 -> do
-              (_, t2, tctx') <- synth tdecls ddecls kctx tctx h
-              (_, _, _, us, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 args
+              (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx h
+              (_, _, _, us, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 args
               LTI.match e tdecls t1 t3
             h@(E.Var _ x) t1 -> do
-              (_, t2, tctx') <- synth tdecls ddecls kctx tctx h
-              (_, _, _, us, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
+              (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx h
+              (_, _, _, us, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 []
               LTI.match e tdecls t1 t3
             e (T.Var _ k InstLv iv) -> do
-              (_, t2, _) <- synth tdecls ddecls kctx tctx e
+              (_, t2, _) <- synth tdecls ddecls xdecls kctx tctx e
               return (LMI.kindSubConstraints (T.kindOf t2) k, LI.subsType iv t2)
             -- EXPERIMENTAL (SEE ORIGINAL BELOW)
             -- Try to synthesise the lambda (works when its parameters are
@@ -1053,8 +1113,8 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
             -- variables get solved, and defer the rest to checkValArgs.
             e@(E.Abs _ ps m _) t1 ->
               do
-                (_, t2, tctx') <- synth tdecls ddecls kctx tctx e
-                (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
+                (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+                (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 []
                 LTI.match e tdecls t1 t3
               `catchE` \_ -> return (arrowConstraints ps (normalise tdecls t1), mempty)
               where
@@ -1075,13 +1135,13 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
                                            m  (Origin (getSpan m))
             e t1 ->
               do
-                (_, t2, tctx') <- synth tdecls ddecls kctx tctx e
-                (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
+                (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx e
+                (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls xdecls kctx tctx' t2 []
                 LTI.match e tdecls t1 t3
               `catchE` \_ -> return ([], mempty)
             -- ORIGINAL
             -- e t1 -> do
-            --   (_, t2, tctx') <- synth tdecls ddecls kctx tctx e
+            --   (_, t2, tctx') <- synth tdecls ddecls xdecls kctx tctx e
             --   (_, _, _, _, t3) <- instantiate (getSpan e) 0 tdecls ddecls kctx tctx' t2 []
             --   LTI.match e tdecls t1 t3
       (T.AppArrow _ _ t1 _, arg : _) ->
@@ -1092,12 +1152,13 @@ instantiateWith instResult useSpan i tdecls ddecls kctx tctx t1 args = do
 typeModule :: KindCtx -> TypeCtx -> M.KindedModule -> Validation (M.KindedModule, KindCtx, TypeCtx)
 typeModule kctx tctx modl = do
   tctx' <- flip Map.union tctx <$> buildDConsCtx
-  (ds, tctxds, kctx', tctx'') <- checkDecls tdecls ddecls kctx tctx' (M.definitions modl)
+  (ds, tctxds, kctx', tctx'') <- checkDecls tdecls ddecls xdecls kctx tctx' (M.definitions modl)
   _ <- typeCtxDifference tdecls kctx' tctxds tctx''
   return (modl{M.definitions=ds}, kctx', tctx'')
   where
     tdecls = M.typeDecls modl
     ddecls = M.dataDecls modl
+    xdecls = M.exceptionDecls modl
     buildDConsCtx :: Validation TypeCtx
     buildDConsCtx = do
       let cds = Map.assocs $ D.ddCons ddecls

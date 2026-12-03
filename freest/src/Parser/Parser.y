@@ -75,6 +75,7 @@ import Data.List ( sortBy )
   'import'      { TkImport _ }
   'data'        { TkData _ }
   'type'        { TkType _ }
+  'exception'   { TkException _ }
   'let'         { TkLet _ }
   'in'          { TkIn _ }
   'mutual'      { TkMutual _ }
@@ -106,6 +107,7 @@ import Data.List ( sortBy )
   "]'"    { TkRSquarePrime _ }
   '\\'    { TkBackslash _ }
   '->'    { TkArrow _ }
+  '<-'    { TkLeftArrow _ }
   -- Operators
   '|'     { TkPipe _ }
   ':'     { TkColon _ }
@@ -159,9 +161,9 @@ import Data.List ( sortBy )
   LOWER_ID { TkLowerId _ _ }
   LOWER_ID_AT { TkLowerIdAt _ _ }
 
-%nonassoc LAMBDA    
+%nonassoc LAMBDA
 %right    ':'
-%right    'in' 'else' 'case' 'unless'
+%right    'in' 'else' 'case' 'unless' 'raise'
 %right    '.'
 %right    '->' ARROW
 %right    ';' SEMI
@@ -192,16 +194,20 @@ ModuleDeclListPIPE :: { M.ParsedModule }
   | {- empty -}                        { M.emptyParsedModule }
 
 ModuleDecl :: { M.ParsedModule -> M.ParsedModule }
-  : LetDecl  { M.insertDef $1 }
-  | DataDecl { $1 }
-  | TypeDecl { $1 }
-  | KindSig  { $1 }
+  : LetDecl       { M.insertDef $1 }
+  | ExceptionDecl { $1 }
+  | DataDecl      { $1 }
+  | TypeDecl      { $1 }
+  | KindSig       { $1 }
+
+ExceptionDecl :: { M.ParsedModule -> M.ParsedModule }
+  : 'exception' Exception ExceptionSupertype TypePrimaryListWS { M.insertExceptionDecl $2 $3 $4 }
 
 DataDecl :: { M.ParsedModule -> M.ParsedModule }
-  : 'data' Identifier KindedVarListWS '=' DataConsListPipe { M.insertDataDecl $2 $3 $5 }
+  : 'data' Identifier KindedVarListWS '=' DataConsListPipe      { M.insertDataDecl $2 $3 $5 }
 
 TypeDecl :: { M.ParsedModule -> M.ParsedModule }
-  : 'type' Identifier KindedVarListWS '=' Type             { M.insertTypeDecl $2 $3 $5 }
+  : 'type' Identifier KindedVarListWS '=' Type                  { M.insertTypeDecl $2 $3 $5 }
 
 KindSig :: { M.ParsedModule -> M.ParsedModule }
   : 'type' UpperIdListComma ':' Kind { M.insertKindSig $2 $4  }
@@ -284,6 +290,13 @@ UpperIdListComma :: { [Identifier] }
   : Identifier ',' UpperIdListComma { $1 : $3 }
   | Identifier                      { [$1] }
 
+ExceptionSupertype :: { Identifier }
+  : '<-' Exception  { $2 }
+  | {- empty -}     { mkId "Exception" nullSpan }
+
+Exception :: { Identifier }
+  : '#' Identifier { $2 }
+
 DataConsListPipe :: { [(Identifier, [T.ParsedType])] }
   : DataCons '|' DataConsListPipe { $1 : $3 }
   | DataCons                      { [$1]    }
@@ -344,6 +357,7 @@ TypePrimary :: { T.ParsedType }
   -- Variables and constructors
   | Identifier { T.TName (getSpan $1) $1 }
   | TypeVar { T.Var (getSpan $1) $1 }
+  | Exception { T.XName (getSpan $1) $1 }
   -- Lists
   | '[' ']'  { T.TName (spanFromTo $1 $2) (mkListId  (spanFromTo $1 $2)) }
   | '[' "]'" { T.TName (spanFromTo $1 $2) (mkListId' (spanFromTo $1 $2)) }
@@ -460,6 +474,7 @@ ExpPrimary :: { E.ParsedExp }
   | STRING_LIT  { E.String (getSpan $1) (read (getText $1)) }
   | ExpVar      { E.Var    (getSpan $1) $1 }
   | Identifier    { E.DCons  (getSpan $1) $1 }
+  | Exception     { E.XExp (getSpan $1) $1 }
   | 'receiveType' { E.ReceiveType (getSpan $1) }
   | '(' ')'     { E.Tuple (spanFromTo $1 $2) [] } -- {let s = spanFromTo $1 $2 in E.DCons s (mkTupleId 0 s)}
   | '(' Commas ')' {% prefixTupleExpConsError $1 $3 } 
@@ -491,8 +506,8 @@ Exp :: { E.ParsedExp }
   | '\\' ExpParamsArrow Exp %prec LAMBDA{ E.Abs (spanFromTo $1 $3) (fst $2) (snd $2) $3 }
   | 'if' Exp 'then' Exp 'else' Exp { E.If (spanFromTo $1 $6) $2 $4 $6 }
   | 'case' Exp 'of' CaseBlock { E.Case (spanFromTo $1 (snd $ last $4)) $2 $4 }
-  | 'try' Exp 'as' Pat 'in' Exp 'unless' Exp { E.Try (spanFromTo $1 $8) $2 $4 $6 $8 }
-  | 'raise' { E.Raise (getSpan $1) }
+  | 'try' Exp 'as' Pat 'in' Exp 'unless' CaseBlock { E.Try (spanFromTo $1 (snd $ last $8)) $2 $4 $6 $8 }
+  | 'raise' Exp { E.Raise (spanFromTo $1 $2) $2 }
   | Exp ':' Type { E.Asc (spanFromTo $1 $3) $1 $3 }
   -- Operators
   -- TODO: handle operators more elegantly. They are responsible for most s/r 
@@ -610,11 +625,13 @@ PatPrimary :: { E.ParsedPat }
   | '(' Pat ',' PatNEListComma ')' { E.TuplePat (spanFromTo $1 $5) ($2 : $4) }
   | '(' '@' OptKindedVarBinding ',' AtKindedVarListCommaPat ')'{ uncurry (E.PackPat (spanFromTo $1 $6)) (first ($3:) $5) }
   | DataConstructor                { E.DConsPat   (getSpan $1) $1 [] }
+  | Exception                      { E.XPat (getSpan $1) $1 [] }
   | '(' Pat ')'                    { setSpan  (spanFromTo $1 $3) $2 }
   | LOWER_ID_AT PatPrimary         { E.AsPat (spanFromTo $1 $2) (mkVarTk $1) $2 }
 
 Pat :: { E.ParsedPat }
   : DataConstructor PatPrimaryListWS { E.DConsPat (spanFromTo $1 (last $2)) $1 $2 }
+  | Exception PatPrimaryListWS       { E.XPat (spanFromTo $1 (last $2)) $1 $2 }
   | '?' PatPrimary ';' Pat           { E.InPat (spanFromTo $1 $4) (K.Lin (getSpan $1)) $2 $4 }
   | '&' DataConstructor PatPrimary   { E.ChoicePat (spanFromTo $1 $3) (K.Lin (getSpan $1)) $2 $3 }
   | '*' '?' PatPrimary ';' Pat       { E.InPat (spanFromTo $1 $5) (K.Un (getSpan $1)) $3 $5 }

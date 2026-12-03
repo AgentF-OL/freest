@@ -508,6 +508,14 @@ join c = select_ Over c ; ()
 await : Int -> Dual ForkJoin -> ()
 await n c = times @() n (\_ -> case c of *&Over -> ())
 
+-- * Exceptions
+
+exception #Exception
+
+exception #ArithmeticException
+
+exception #SessionCancelledException
+
 -- * I/O
 
 -- ** I/O Streams

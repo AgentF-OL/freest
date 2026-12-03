@@ -14,6 +14,7 @@ module Syntax.Module
   , insertDataDecl
   , insertBuiltinLists
   , insertTypeDecl
+  , insertExceptionDecl
   , insertDef
   , emptyParsedModule
   , emptyScopedModule
@@ -41,10 +42,11 @@ type KindedModule = Module Kinded
 type TypedModule  = Module Typed
 
 data Module p
-  = Module { kindSigs    :: KindSigs  p
-           , typeDecls   :: TypeDecls p
-           , dataDecls   :: DataDecls p
-           , definitions :: [E.LetDecl p]
+  = Module { kindSigs       :: KindSigs  p
+           , typeDecls      :: TypeDecls p
+           , dataDecls      :: DataDecls p
+           , exceptionDecls :: ExceptionDecls p
+           , definitions    :: [E.LetDecl p]
            }
 
 -- | The datatype declarations of a module (projection of its 'dataDecls').
@@ -92,40 +94,51 @@ insertTypeDecl i aks t m = m{typeDecls = (i, (not (null aks), t')) : typeDecls m
 insertKindSig :: [Identifier] -> K.Kind -> ParsedModule -> ParsedModule
 insertKindSig is k m = m{kindSigs = kindSigs m ++ map (, k) is}
 
+insertExceptionDecl :: Identifier
+                    -> Identifier
+                    -> [TU.ParsedType]
+                    -> ParsedModule
+                    -> ParsedModule
+insertExceptionDecl ix iX ts m = m{exceptionDecls = (ix, (iX, ts)) : exceptionDecls m}
+
 insertDef :: E.LetDecl p -> Module p -> Module p
 insertDef d m = m{definitions = d : definitions m}
 
 emptyParsedModule :: ParsedModule
 emptyParsedModule =
-  Module{ kindSigs    = []
-        , typeDecls   = []
-        , dataDecls   = DataDecls [] []
-        , definitions = []
+  Module{ kindSigs       = []
+        , typeDecls      = []
+        , dataDecls      = DataDecls [] []
+        , exceptionDecls = []
+        , definitions    = []
         }
 
 emptyScopedModule :: ScopedModule
 emptyScopedModule =
-  Module{ kindSigs    = Map.empty
-        , typeDecls   = Map.empty
-        , dataDecls   = DataDecls Map.empty Map.empty
-        , definitions = []
+  Module{ kindSigs       = Map.empty
+        , typeDecls      = Map.empty
+        , dataDecls      = DataDecls Map.empty Map.empty
+        , exceptionDecls = Map.empty
+        , definitions    = []
         }
 
 emptyKindedModule :: KindedModule
 emptyKindedModule =
-  Module{ kindSigs    = Map.empty
-        , typeDecls   = Map.empty
-        , dataDecls   = emptyDataDecls
-        , definitions = []
+  Module{ kindSigs       = Map.empty
+        , typeDecls      = Map.empty
+        , dataDecls      = emptyDataDecls
+        , exceptionDecls = Map.empty
+        , definitions    = []
         }
 
 instance Semigroup ParsedModule where
   m1 <> m2 =
-    Module{ kindSigs    = kindSigs    m1 ++ kindSigs    m2
-          , typeDecls   = typeDecls   m1 ++ typeDecls   m2
-          , dataDecls   = DataDecls (dataConsDecls m1 ++ dataConsDecls m2)
-                                  (dataTypeDecls m1 ++ dataTypeDecls m2)
-          , definitions = definitions m1 ++ definitions m2
+    Module{ kindSigs       = kindSigs       m1 ++ kindSigs       m2
+          , typeDecls      = typeDecls      m1 ++ typeDecls      m2
+          , dataDecls      = DataDecls (dataConsDecls m1 ++ dataConsDecls m2)
+                                     (dataTypeDecls m1 ++ dataTypeDecls m2)
+          , exceptionDecls = exceptionDecls m1 ++ exceptionDecls m2
+          , definitions    = definitions    m1 ++ definitions    m2
           }
 
 instance Monoid ParsedModule where
@@ -133,11 +146,12 @@ instance Monoid ParsedModule where
 
 instance Semigroup ScopedModule where
   m1 <> m2 =
-    Module{ kindSigs    = kindSigs    m1 `Map.union` kindSigs    m2
-          , typeDecls   = typeDecls   m1 `Map.union` typeDecls   m2
-          , dataDecls   = DataDecls (dataConsDecls m1 `Map.union` dataConsDecls m2)
+    Module{ kindSigs       = kindSigs       m1 `Map.union` kindSigs       m2
+          , typeDecls      = typeDecls      m1 `Map.union` typeDecls      m2
+          , dataDecls      = DataDecls (dataConsDecls m1 `Map.union` dataConsDecls m2)
                                   (dataTypeDecls m1 `Map.union` dataTypeDecls m2)
-          , definitions = definitions m1 ++          definitions m2
+          , exceptionDecls = exceptionDecls m1 `Map.union` exceptionDecls m2
+          , definitions    = definitions    m1 ++          definitions    m2
           }
 
 instance Monoid ScopedModule where
@@ -145,21 +159,23 @@ instance Monoid ScopedModule where
 
 instance Semigroup KindedModule where
   m1 <> m2 =
-    Module{ kindSigs    = kindSigs    m1 `Map.union` kindSigs    m2
-          , typeDecls   = typeDecls   m1 `Map.union` typeDecls   m2
-          , dataDecls   = dataDecls   m1 <>          dataDecls   m2
-          , definitions = definitions m1 ++          definitions m2
+    Module{ kindSigs       = kindSigs       m1 `Map.union` kindSigs       m2
+          , typeDecls      = typeDecls      m1 `Map.union` typeDecls      m2
+          , dataDecls      = dataDecls      m1 <>          dataDecls      m2
+          , exceptionDecls = exceptionDecls m1 `Map.union` exceptionDecls m2
+          , definitions    = definitions    m1 ++          definitions    m2
           }
 
 instance Monoid KindedModule where
   mempty = emptyKindedModule
 
 instance Show ParsedModule where
-  show m@Module{kindSigs,typeDecls,definitions} =
+  show m@Module{kindSigs,typeDecls,exceptionDecls,definitions} =
     List.intercalate "\n" $ filter (not . null)
       [ List.intercalate "\n" (map showKindSig kindSigs)
       , List.intercalate "\n" (map showTypeDecl typeDecls)
       , List.intercalate "\n" (map showDataDecl (dataTypeDecls m))
+      , List.intercalate "\n" (map showExceptionDecl exceptionDecls)
       , List.intercalate "\n" (map show definitions)
       ]
     where
@@ -172,13 +188,16 @@ instance Show ParsedModule where
       showTypeDecl (i, (hasParams, T.Abs _ _ aks t)) 
         | hasParams = "type " ++ show i ++ " " ++ unwords (map show aks) ++ " = " ++ show t
         | otherwise = "type " ++ show i ++ " = " ++ show t
+      showExceptionDecl (ix, (iX, ts)) =
+        "exception #" ++ show ix ++ " <- #" ++ show iX ++ " " ++ unwords (map show ts)
 
 instance Show ScopedModule where
-  show m@Module{kindSigs,typeDecls,definitions} =
+  show m@Module{kindSigs,typeDecls,exceptionDecls,definitions} =
     List.intercalate "\n" $ filter (not . null)
       [ List.intercalate "\n" (map showKindSig (Map.toList kindSigs))
       , List.intercalate "\n" (map showTypeDecl $ Map.toList typeDecls)
       , List.intercalate "\n" (map showDataDecl $ Map.toList (dataTypeDecls m))
+      , List.intercalate "\n" (map showExceptionDecl $ Map.toList exceptionDecls)
       , List.intercalate "\n" (map show definitions)
       ]
     where
@@ -191,13 +210,16 @@ instance Show ScopedModule where
       showTypeDecl = \case
         (i, (True, T.Abs _ _ aks t)) -> "type " ++ show i ++ " " ++ unwords (map show aks) ++ " = " ++ show t
         (i, (_, t)) -> "type " ++ show i ++ " = " ++ show t
+      showExceptionDecl (ix, (iX, ts)) =
+        "exception #" ++ show ix ++ " <- #" ++ show iX ++ " " ++ unwords (map show ts)
 
 instance Show KindedModule where
-  show m@Module{kindSigs,typeDecls,definitions} =
+  show m@Module{kindSigs,typeDecls,exceptionDecls,definitions} =
     List.intercalate "\n" $ filter (not . null)
       [ List.intercalate "\n" (map showKindSig (Map.toList kindSigs))
       , List.intercalate "\n" (map showTypeDecl $ Map.toList typeDecls)
       , List.intercalate "\n" (map showDataDecl $ Map.toList (dataTypeDecls m))
+      , List.intercalate "\n" (map showExceptionDecl $ Map.toList exceptionDecls)
       , List.intercalate "\n" (map show definitions)
       ]
     where
@@ -210,3 +232,5 @@ instance Show KindedModule where
       showTypeDecl = \case
         (i, (True, T.Abs _ _ aks t)) -> "type " ++ show i ++ " " ++ unwords (map show aks) ++ " = " ++ show t
         (i, (_, t)) -> "type " ++ show i ++ " = " ++ show t
+      showExceptionDecl (ix, (iX, ts)) =
+        "exception #" ++ show ix ++ " <- #" ++ show iX ++ " " ++ unwords (map show ts)

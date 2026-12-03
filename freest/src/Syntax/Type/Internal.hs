@@ -27,6 +27,7 @@ module Syntax.Type.Internal
         , Tuple
         , List
         , Bool
+        , Exception
         , AppDName
         , AppVar
         )
@@ -39,6 +40,7 @@ module Syntax.Type.Internal
   , isDual
   , isTName
   , isDName
+  , isXName
   , isMsg
   , isAppQuantS
   , isUnChoice
@@ -88,6 +90,7 @@ data Type x
   --   Equations
   | TName Span (XType x) Identifier
   | DName Span (XType x) Identifier
+  | XName Span (XType x) Identifier
   -- Non-constants
   | Var Span (XType x) VarLv Variable
   | Abs Span (XType x) [(Variable, XBndKind x)] (Type x)
@@ -193,6 +196,10 @@ pattern Bool :: Span -> XType x -> Type x
 pattern Bool s x <- DName s x ((== mkBoolId s) -> True)
   where Bool s x =  DName s x (mkBoolId s)
 
+pattern Exception :: Span -> XType x -> Type x
+pattern Exception s x <- XName s x (Identifier _ "Exception")
+  where Exception s x = XName s x (Identifier s "Exception")
+
 -- TODO: make smartApp a pattern
 smartApp :: Span -> XType x -> Type x -> [Type x] -> Type x
 smartApp s _ (App _ x t ts) us = App s x t (ts ++ us)
@@ -216,13 +223,14 @@ isConstant = \case
   App{}   -> False
   _       -> True
 
-isSkip, isVoid, isSemi, isAppSemi, isDual, isTName, isDName, isMsg, isAppQuantS, isUnChoice, isAppArrow, isAppLinChoice, isAppQuant, isAppDName :: Type x -> Bool
+isSkip, isVoid, isSemi, isAppSemi, isDual, isTName, isDName, isXName, isMsg, isAppQuantS, isUnChoice, isAppArrow, isAppLinChoice, isAppQuant, isAppDName :: Type x -> Bool
 isSkip         = \case Skip{}         -> True; _ -> False
 isVoid         = \case Void{}         -> True; _ -> False
 isSemi         = \case Semi{}         -> True; _ -> False
 isDual         = \case Dual{}         -> True; _ -> False
 isTName        = \case TName{}        -> True; _ -> False
 isDName        = \case DName{}        -> True; _ -> False
+isXName        = \case XName{}        -> True; _ -> False
 isMsg          = \case Message{}      -> True; _ -> False
 isUnChoice     = \case UnChoice{}     -> True; _ -> False
 isAppSemi      = \case AppSemi{}      -> True; _ -> False
@@ -291,6 +299,7 @@ instance Show (XBndKind x) => Show (Type x) where
     -- Equations
     TName _ _ i -> show i {- ++ "#type" -}
     DName _ _ i -> show i {- ++ "#data" -}
+    XName _ _ i -> "#" ++ show i {- ++ "#exception" -}
     -- The type of non-contractive types
     Void _ _ k -> "Void @" ++ show k
     where
@@ -331,6 +340,7 @@ instance Eq (XBndKind x) => Congruence (Type x) where
   -- Equations
     (TName _ _ i1) (TName _ _ i2) -> i1 == i2
     (DName _ _ i1) (DName _ _ i2) -> i1 == i2
+    (XName _ _ i1) (XName _ _ i2) -> i1 == i2
   -- The type of non-contractive types
     (Void _ _ k1) (Void _ _ k2) -> k1 == k2
     _ _ -> False
@@ -365,6 +375,7 @@ instance Located (Type x) where
     -- Equations
     TName s _ _      -> s
     DName s _ _       -> s
+    XName s _ _      -> s
     --   The type of non-contractive types
     Void s _ _        -> s
 
@@ -390,5 +401,6 @@ instance Located (Type x) where
     -- Equations
     TName _ x n        -> TName s x n
     DName _ x n        -> DName s x n
+    XName _ x n        -> XName s x n
     --   The type of non-contractive types
     Void _ x k         -> Void s x k

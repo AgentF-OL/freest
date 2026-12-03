@@ -37,16 +37,16 @@ import System.IO ( stderr, hPutStrLn )
 -- | Scope a parsed module against an existing scoping context, then kind
 -- and type it. The @prior@ kinded module supplies the data-level declarations
 -- already in scope (from earlier REPL inputs or a loaded module), so a new
--- input may mention constructors, datatypes and type aliases declared earlier
+-- input may mention constructors, datatypes, type aliases and exceptions declared earlier
 -- — notably in constructor patterns, which 'typeModule' resolves against the
 -- module's 'dataConsDecls'. Only the new module's own definitions are type-checked.
 -- Returns the extended contexts and the new module's kinded form (its own
 -- declarations with the inherited ones folded in).
 validateModule :: ScopingCtx -> KindCtx -> TypeCtx
-               -> D.KindedTypeDecls -> D.KindedDataDecls
+               -> D.KindedTypeDecls -> D.KindedDataDecls -> D.KindedExceptionDecls
                -> M.ParsedModule
                -> Validation (ScopingCtx, KindCtx, TypeCtx, M.KindedModule)
-validateModule sctx kctx tctx tdecls ddecls modl = do
+validateModule sctx kctx tctx tdecls ddecls xdecls modl = do
   (sctx', smodl) <- scopeModule' sctx modl
   (kctx', kmodl) <- kindModule kctx smodl
   checkNoHOTRec (M.typeDecls kmodl)
@@ -55,8 +55,9 @@ validateModule sctx kctx tctx tdecls ddecls modl = do
   pure (sctx', kctx'', tctx', kmodl')
   where
   inheritDecls m = m
-    { M.typeDecls = M.typeDecls m `Map.union` tdecls
-    , M.dataDecls = M.dataDecls m <>          ddecls
+    { M.typeDecls      = M.typeDecls      m `Map.union` tdecls
+    , M.dataDecls      = M.dataDecls      m <>          ddecls
+    , M.exceptionDecls = M.exceptionDecls m `Map.union` xdecls
     }
 
 -- | A snapshot of all state produced by a successful module load:
@@ -115,7 +116,7 @@ loadM post roots =
       let srcs = Map.fromList [(p, lines s) | (p, s) <- inputs] in
       case do modules <- mapM (uncurry runParseModule) inputs
               runValidation emptyValidationState do
-                (sctx, kctx, tctx, kmodl) <- validateModule emptyScopingCtx emptyKindCtx emptyTypeCtx Map.empty D.emptyDataDecls (M.insertBuiltinLists (mconcat modules))
+                (sctx, kctx, tctx, kmodl) <- validateModule emptyScopingCtx emptyKindCtx emptyTypeCtx Map.empty D.emptyDataDecls Map.empty (M.insertBuiltinLists (mconcat modules))
                 vs                        <- get
                 pure (srcs, vs, sctx, kctx, tctx, kmodl)
       of Left es -> do

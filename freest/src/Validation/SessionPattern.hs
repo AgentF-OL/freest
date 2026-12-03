@@ -60,7 +60,9 @@ collectInExp = \case
   E.Case s _ cs    ->
     checkPatColumn (Just s) (map fst cs) ++ concatMap (collectInRHS . snd) cs
   E.If _ a b c     -> collectInExp a ++ collectInExp b ++ collectInExp c
-  E.Try _ a _ b c  -> collectInExp a ++ collectInExp b ++ collectInExp c
+  E.Try s a _ b xs -> collectInExp a ++ collectInExp b ++
+    checkPatColumn (Just s) (map fst xs) ++ concatMap (collectInRHS . snd) xs
+  E.Raise _ e      -> collectInExp e
   E.List _ es      -> concatMap collectInExp es
   E.SectionL _ e _   -> collectInExp e
   E.SectionR _ _ _ e -> collectInExp e
@@ -109,6 +111,7 @@ subPats = \case
   E.TypeInPat _ _ p -> [p]
   E.PackPat _ _ p   -> [p]
   E.DConsPat _ _ ps -> ps
+  E.XPat _ _ ps     -> ps
   E.AsPat _ _ p     -> subPats p
   _                 -> []
 
@@ -122,6 +125,7 @@ data ShapeKey
   | UnChoiceShape Identifier
   | TypeInShape
   | DConsShape Identifier
+  | XPatShape Identifier
   | PackShape
   | LeafShape
   deriving (Eq, Ord)
@@ -132,6 +136,7 @@ shapeKey = \case
   E.ChoicePat _ m i _ -> (if K.isUn m then UnChoiceShape else LinChoiceShape) i
   E.TypeInPat{}     -> TypeInShape
   E.DConsPat _ i _  -> DConsShape i
+  E.XPat _ i _      -> XPatShape i
   E.PackPat{}       -> PackShape
   E.AsPat _ _ p     -> shapeKey p
   _                 -> LeafShape
