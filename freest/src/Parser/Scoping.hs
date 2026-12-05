@@ -333,8 +333,13 @@ scopeExceptionDecls ctx xdecls = foldM (scopeExceptionDecl xdecls) (ctx, Map.emp
     scopeExceptionDecl xdecls (ctx', xdecls') (ix, (iX, ts)) = do
       unless (memberXId iX ctx') $ throwE $ ExceptionOutOfScope (getSpan iX) iX
       when (ix /= Identifier nullSpan "Exception" && subexception xdecls iX ix) $ do
-        let iXAsSubtype = fst $ fromJust $ List.find (\(i, _) -> i == iX) xdecls
-        throwE $ ExceptionSupertypeIsASubtype (getSpan iXAsSubtype) ix iX
+        let (iXAsSubtype, (ixAsSupertype, _)) = fromJust $ List.find (\(i, _) -> i == iX) xdecls
+        throwE $ ExceptionSupertypeIsASubtype (spanFromTo iXAsSubtype ixAsSupertype) ix iX
+      let mSubXInTypes = List.find (\case T.XName _ ix' -> subexception xdecls ix' ix; _ -> False) ts
+      when (ix /= Identifier nullSpan "Exception" && isJust mSubXInTypes) $ do
+        let (T.XName _ ix') = fromJust mSubXInTypes
+        let (ix'AsSubtype, (ixAsSupertype, _)) = fromJust $ List.find (\(i, _) -> i == ix') xdecls
+        throwE $ ExceptionInPayloadIsASubtype (spanFromTo ix'AsSubtype ixAsSupertype) ix ix'
       ts' <- mapM (scopeType ctx') ts
       return (ctx', Map.insert ix (iX, ts') xdecls')
 

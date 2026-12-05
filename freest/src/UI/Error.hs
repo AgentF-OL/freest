@@ -59,6 +59,7 @@ data Error
   | ExceptionRecursiveDefNotAllowed Span Identifier
   | ExceptionOutOfScope Span Identifier
   | ExceptionSupertypeIsASubtype Span Identifier Identifier
+  | ExceptionInPayloadIsASubtype Span Identifier Identifier
   | ConsOutOfScope Span Identifier
   | DConsPatArgMismatch Span Identifier Int Int
   | EquationArityMismatch Span Variable Int Int
@@ -157,6 +158,7 @@ instance Located Error where
     ExceptionRecursiveDefNotAllowed s _ -> s
     ExceptionOutOfScope s _ -> s
     ExceptionSupertypeIsASubtype s _ _ -> s
+    ExceptionInPayloadIsASubtype s _ _ -> s
     ConsOutOfScope s _ -> s
     DConsPatArgMismatch s _ _ _ -> s
     EquationArityMismatch s _ _ _ -> s
@@ -372,9 +374,13 @@ toMessage src = \case
   ExceptionOutOfScope s i -> makeError src s
     ("Exception out of scope: " ++ bt ("#" ++ show i))
   ExceptionSupertypeIsASubtype s ix iX -> makeError src s
-    ("Exception supertype " ++ bt ("#" ++ show iX) ++ takenFrom src s ", " iX
-      ++ "is also a subtype of exception " ++ bt ("#" ++ show ix)
-      ++ " from the exception declaration:")
+    ("Exception " ++ bt ("#" ++ show iX)
+      ++ " is a supertype of exception " ++ bt ("#" ++ show ix) ++ takenFrom src s ", " iX
+      ++ " but it is also one of its subtypes, from the exception declaration:")
+  ExceptionInPayloadIsASubtype s ix ix' -> makeError src s
+    ("Exception " ++ bt ("#" ++ show ix')
+      ++ " is in the payload of exception " ++ bt ("#" ++ show ix) ++ takenFrom src s ", " ix'
+      ++ " but it is one of its subtypes, from the exception declaration:")
   ConsOutOfScope s i -> makeError src s
     ("Constructor out of scope: " ++ bt (show i))
   DConsPatArgMismatch s i n m -> makeError src s
