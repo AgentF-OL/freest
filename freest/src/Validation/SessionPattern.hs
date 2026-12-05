@@ -125,7 +125,7 @@ data ShapeKey
   | UnChoiceShape Identifier
   | TypeInShape
   | DConsShape Identifier
-  | XPatShape Identifier
+  | XShape Identifier
   | PackShape
   | LeafShape
   deriving (Eq, Ord)
@@ -136,7 +136,7 @@ shapeKey = \case
   E.ChoicePat _ m i _ -> (if K.isUn m then UnChoiceShape else LinChoiceShape) i
   E.TypeInPat{}     -> TypeInShape
   E.DConsPat _ i _  -> DConsShape i
-  E.XPat _ i _      -> XPatShape i
+  E.XPat _ i _      -> XShape i
   E.PackPat{}       -> PackShape
   E.AsPat _ _ p     -> shapeKey p
   _                 -> LeafShape
