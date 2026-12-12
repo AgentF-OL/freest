@@ -549,6 +549,7 @@ kindModule ctx mod = do
                , ci <- cis
                , Just (_, ts) <- [Map.lookup ci (M.dataConsDecls mod)]
                , t <- ts ]
+        ++ [ T.toException nullSpan (Right iX) | Just (iX, _) <- [Map.lookup i (M.exceptionDecls mod)]]
         ++ [ t | Just (_, ts) <- [Map.lookup i (M.exceptionDecls mod)]
                , t <- ts ]
 

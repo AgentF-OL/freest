@@ -31,6 +31,7 @@ module Syntax.Type.Internal
         , AppDName
         , AppVar
         )
+  , toException
   , smartApp
   , isConstant
   , isSkip
@@ -199,6 +200,11 @@ pattern Bool s x <- DName s x ((== mkBoolId s) -> True)
 pattern Exception :: Span -> XType x -> Type x
 pattern Exception s x <- XName s x (Identifier _ "Exception")
   where Exception s x = XName s x (Identifier s "Exception")
+
+toException :: Span -> XType x -> Either String Identifier -> Type x
+toException s x xoix = case xoix of
+  Left sx -> XName s x (Identifier s sx)
+  Right ix -> XName s x ix
 
 -- TODO: make smartApp a pattern
 smartApp :: Span -> XType x -> Type x -> [Type x] -> Type x

@@ -284,9 +284,7 @@ pattern Exception s <- T.Exception s _
   where Exception s = T.Exception s (K.ut s)
 
 toException :: Span -> Either String Identifier -> KindedType
-toException s xoix = case xoix of
-  Left x -> XName s (K.ut s) (Identifier s x)
-  Right ix -> XName s (K.ut s) ix
+toException s = T.toException s (K.ut s)
 
 kindOf :: KindedType -> K.Kind
 kindOf = \case 

@@ -55,6 +55,7 @@ module Syntax.Type.Unkinded
   , T.isAppLinChoice
   , T.isAppQuant
   , T.isAppDName
+  , toException
   , T.fromVariable
   , T.existsMult
   )
@@ -220,6 +221,9 @@ pattern Bool s <- T.Bool s _
 pattern Exception :: Unkinded x => Span -> T.Type x
 pattern Exception s <- T.Exception s _
   where Exception s = T.Exception s void
+
+toException :: Unkinded x => Span -> Either String Identifier -> T.Type x
+toException s = T.toException s void
 
 fromVariable :: Unkinded x => Variable -> T.Type x
 fromVariable a = T.Var (varSpan a) void ObjLv a
