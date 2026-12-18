@@ -9,7 +9,7 @@ debugging representation. Marshalling helpers, channel operations and the
 builtins live in "Interpreter.Builtin".
 -}
 module Interpreter.Value
-  ( ValueCtx, emptyValueCtx
+  ( ValueCtx, emptyValueCtx, ctxLookup
   , Clause
   , Value(..)
   , Multiplicity(..)
@@ -31,6 +31,10 @@ type ValueCtx = Map.Map Variable Value
 
 emptyValueCtx :: ValueCtx
 emptyValueCtx = Map.empty
+
+-- | Lookup a variable in the context
+ctxLookup :: ValueCtx -> Variable -> Maybe Value
+ctxLookup ctx var = Map.lookup var ctx
 
 -- | A clause of a (multi-clause) function or a single @case@ alternative.
 -- (A 'Nothing' in the list represents a type/multiplicity parameter)

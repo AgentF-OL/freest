@@ -26,13 +26,13 @@ import Data.Bifunctor (first)
 import Data.Functor (($>), void)
 import Data.List (find)
 import Data.Map (empty, singleton, union, unions, lookup, assocs, filterWithKey, insert, foldrWithKey, fromList)
-import Data.Maybe (isJust, fromJust, catMaybes, fromMaybe)
+import Data.Maybe (isJust, fromJust, catMaybes, fromMaybe, mapMaybe)
 import qualified Data.Set as Set
 
 import Compiler.Bug (internalError)
-import Interpreter.Exception (ExceptionCtx, Exception(..))
+import Interpreter.Exception (ExceptionCtx, Exception(..), attachSpan, attachFreeVarsExp, attachFreeVarsExpList, attachFreeVarsDecls, attachFreeVarsPatRHS, attachCtx, handleCaughtException, handleUncaughtException)
 import Interpreter.PatternMatching (matchPat, matchClause, forceColumns)
-import Interpreter.Value (ValueCtx, Clause, Value(..), Multiplicity(..), mkClosure)
+import Interpreter.Value (ValueCtx, ctxLookup, Clause, Value(..), Multiplicity(..), mkClosure)
 import Interpreter.Builtin (chan, send, builtins, fstToHsBool, hsToFstString, receive, receiveLabel)
 import qualified Syntax.Type.Kinded as TK
 import qualified Syntax.Base as B
@@ -77,7 +77,7 @@ resolveRHS xctx ctx = \case
 -- chosen only if its columns all match *and* its guards succeed; otherwise we
 -- fall through to the next clause. The given environment is used to evaluate
 -- guards and bodies.
-matchClauses :: ExceptionCtx -> ValueCtx -> [Value] -> [Clause] -> IO Value
+matchClauses :: ExceptionCtx -> ValueCtx -> [Value] -> [Clause] -> IO (E.KindedExp, ValueCtx)
 matchClauses xctx ctx vals clauses = do
   -- perform the session effects (receive/branch/wait) once, up front, turning
   -- channels into ordinary data values; then match the clauses purely.
@@ -94,7 +94,7 @@ matchClauses xctx ctx vals clauses = do
             res <- resolveRHS xctx (binds `union` ctx) rhs
             case res of
               Nothing          -> goRows vals' rest      -- guards failed: fall through
-              Just (exp', ctx') -> eval xctx ctx' exp'
+              Just (exp', ctx') -> return (exp', ctx')
 
 -- | A source span locating a group of clauses for a non-exhaustive-match error:
 -- the whole group, from the head of the first clause to the body of the last.
@@ -147,7 +147,7 @@ collectLetDecls xctx outer = go outer empty
           | otherwise -> do
               res <- resolveRHS xctx ctx rhs
               (e, ctx') <- maybe unmatched pure res
-              v     <- eval xctx ctx' e
+              v     <- eval xctx ctx' e `catch` attachFreeVarsDecls ds
               mb    <- matchPat xctx v pat
               binds <- maybe unmatched pure mb
               go (binds `union` ctx) (binds `union` acc) ds
@@ -168,17 +168,10 @@ collectLetDecls xctx outer = go outer empty
 -- running their side effects and returning the new bindings. The REPL threads
 -- this across inputs; 'interpret' runs it once from the empty environment.
 evalModule :: ValueCtx -> M.KindedModule -> IO ValueCtx
-evalModule ctx m = (`union` ctx) <$> collectLetDecls xctx ctx (M.definitions m)
+evalModule ctx m = (`union` ctx) <$> collectLetDecls xctx ctx (M.definitions m) `catch` handleUncaughtException
   where
     xctx = fromList $ foldrWithKey
       (\(B.Identifier _ ix) (B.Identifier _ iX, _) acc -> (ix, iX) : acc) [] (M.exceptionDecls m)
-
--- | Lookup a variable in the context
-ctxLookup :: ValueCtx -> B.Variable -> Value
-ctxLookup ctx var =
-  case Data.Map.lookup var ctx of
-    Just val -> val
-    Nothing -> internalError $ "Variable `" ++ show var ++ "` not found in the context."
 
 -- | Evaluate application expressions
 handleApplication :: ExceptionCtx -> ValueCtx -> Value -> [Maybe Value] -> IO Value
@@ -197,11 +190,12 @@ handleApplication xctx ctx (VClosure collected clauses cctx) args = do
   -- arguments, in the closure's self-contained captured environment
   else do
     let (these, rest) = splitAt arity allArgs
-    result <- matchClauses xctx cctx (termArgs these) clauses
+    (exp', ctx') <- matchClauses xctx cctx (termArgs these) clauses
+    result <- eval xctx ctx' exp' `catch` attachCtx ctx
     -- any leftover arguments are applied to the result
     if null rest then return result
     else handleApplication xctx ctx result rest
-handleApplication _ ctx (VBuiltin builtin) args = foldM applyOne (VBuiltin builtin) (termArgs args)
+handleApplication _ ctx (VBuiltin builtin) args = foldM applyOne (VBuiltin builtin) (termArgs args) `catch` attachCtx ctx
   where
     -- Between builtin applications, force any 'VIO' result so effects
     -- (e.g. the exception thrown by 'error') fire in time for the
@@ -210,7 +204,7 @@ handleApplication _ ctx (VBuiltin builtin) args = foldM applyOne (VBuiltin built
     applyOne (VIO io)     arg = io >>= \v -> applyOne v arg
     applyOne v            _   = internalError $ "handleApplication: cannot apply value " ++ show v
 handleApplication xctx ctx VFork args = case termArgs args of
-  [fun] -> forkIO (void $ handleApplication xctx ctx fun [Just (VCons "()" [])]) $> VCons "()" []
+  [fun] -> forkIO (void $ handleApplication xctx ctx fun [Just (VCons "()" [])] `catch` handleUncaughtException) $> VCons "()" []
   []    -> return VFork    -- only type/multiplicity applied so far
   _     -> internalError "fork applied to too many arguments"
 
@@ -218,14 +212,6 @@ handleApplication xctx ctx VFork args = case termArgs args of
 -- applications carry no runtime value.
 termArgs :: [Maybe Value] -> [Value]
 termArgs = catMaybes
-
--- | Attach a span to an exception, but only if the exception has none yet.
--- Enclosing 'App' layers keep the innermost span rather than clobbering it
--- with their own outer call site.
-attachSpan :: B.Span -> Exception -> Exception
-attachSpan s e
-  | B.getSpan e == B.nullSpan = B.setSpan s e
-  | otherwise                 = e
 {- handleApplication (global, local) (VSelect label) args =
   case args of
     [VChan chan] -> do
@@ -261,17 +247,28 @@ eval _ _ (E.String _ s) =
 eval _ _ (E.DCons _ (B.Identifier _ str)) =
   return $ VCons str []
 eval xctx ctx (E.List _ es) = do
-  vs <- mapM (eval xctx ctx) es
+  vs <- evalElems es
   return $ foldr (\v acc -> VCons "(::)" [v, acc]) (VCons "[]" []) vs
+  where
+    evalElems [] = pure []
+    evalElems (e : es) = do
+      -- if an exception is caught: lists are always unrestricted so there are no channels
+      -- unused to the left of the current expression, so just attach the ones to the right
+      v <- eval xctx ctx e `catch` attachFreeVarsExpList es
+      vs <- evalElems es
+      return (v : vs)
 eval _ ctx (E.Var _ var) =
   case ctxLookup ctx var of
-    VIO io -> io
-    val -> return val
-eval xctx ctx (E.App span exp args) = do
-  func <- eval xctx ctx exp
+    Just (VIO io) -> io
+    Just val -> return val
+    Nothing -> internalError $ "Variable `" ++ show var ++ "` not found in the context."
+eval xctx ctx e@(E.App span exp args) = do
+  func <- eval xctx ctx exp `catch` attachFreeVarsExp e
   -- evaluate term arguments; type/multiplicity applications carry no value but
-  -- still consume one of the closure's slots (so it stays a value until filled)
-  evalArgs <- mapM evalArg args
+  -- still consume one of the closure's slots (so it stays a value until filled).
+  -- if an exception is caught: attach variables to the left as well since channels
+  -- may not have been used until their end
+  evalArgs <- mapM evalArg args `catch` attachFreeVarsExp e
   res <- handleApplication xctx ctx func evalArgs `catch` \(e :: Exception) -> throwIO (attachSpan span e)
   case res of
     VIO io -> io `catch` \(e :: Exception) -> throwIO (attachSpan span e)
@@ -292,30 +289,38 @@ eval xctx ctx (E.Pack span types exp) = do
 eval xctx ctx (E.Asc span exp typ) = do
   eval xctx ctx exp
 eval xctx ctx (E.Let _ decls exp) = do
-  letBindings <- collectLetDecls xctx ctx decls
+  letBindings <- collectLetDecls xctx ctx decls `catch` attachFreeVarsExp exp
   eval xctx (ctx `union` letBindings) exp
 eval xctx ctx (E.Case _ exp alternatives) = do
-  val <- eval xctx ctx exp
+  -- if an exception is caught: linear variables are used equally, so the ones from the first case are enough to zap
+  val <- eval xctx ctx exp `catch` attachFreeVarsPatRHS (head alternatives)
   -- a `case` is the one-column instance of the clause matcher (session effects,
   -- including choice patterns, are handled inside it)
-  matchClauses xctx ctx [val] (map (\(p, rhs) -> ([Just p], rhs)) alternatives)
+  (exp', ctx') <- matchClauses xctx ctx [val] (map (\(p, rhs) -> ([Just p], rhs)) alternatives)
+  eval xctx ctx' exp'
 eval xctx ctx (E.If _ ifExp thenExp elseExp) = do
-  ifVal <- eval xctx ctx ifExp
+  ifVal <- eval xctx ctx ifExp `catch` attachFreeVarsExp thenExp -- elseExp uses the same linear variables
   if fstToHsBool ifVal
   then eval xctx ctx thenExp
   else eval xctx ctx elseExp
 eval xctx ctx (E.Try _ tryExp pat asinExp unlessAlternatives) = do
-  eitherTryVal <- (try :: IO Value -> IO (Either Exception Value)) $ eval xctx ctx tryExp
+  eitherTryVal <- try $ eval xctx ctx tryExp
   case eitherTryVal of
+    -- success
     Right tryVal -> do
       mb <- matchPat xctx tryVal pat
       binds <- maybe unmatched pure mb
       eval xctx (ctx `union` binds) asinExp
-    Left exn@(RuntimeException _ x vals) ->
-      matchClauses xctx ctx [VException x vals] (map (\(p, rhs) -> ([Just p], rhs)) unlessAlternatives) `catch`
-        \matchExn -> throwIO $ case matchExn of
-          NonExhaustivePatterns _ -> exn
-          _ -> matchExn
+    -- exception raised
+    Left exn@(RuntimeException _ x vals vars xCtx) -> do
+      eitherMatch <- try $ matchClauses xctx ctx [VException x vals] (map (\(p, rhs) -> ([Just p], rhs)) unlessAlternatives)
+      case eitherMatch of
+        -- handled in the unless block: zap continuation (only inside the 'try') and eval the exception handler
+        Right (exp', ctx') -> handleCaughtException exn >> eval xctx ctx' exp'
+        -- not handled in the unless block: keep propagating exception and attach to it the free variables of the 'try' continuation
+        -- that will be zapped (one case is enough since linear variables are used equally in the 'in' block and 'unless' cases)
+        Left (NonExhaustivePatterns{}) -> attachFreeVarsPatRHS (head unlessAlternatives) exn
+        Left matchExn -> throwIO matchExn -- there should be no other exception so this case is unreachable
     Left exn -> throwIO exn
   where
     unmatched :: IO r
@@ -323,7 +328,7 @@ eval xctx ctx (E.Try _ tryExp pat asinExp unlessAlternatives) = do
 eval xctx ctx (E.XExp s (B.Identifier _ x)) = pure $ VException x []
 eval xctx ctx (E.Raise s exp) = do
   VException x vals <- eval xctx ctx exp
-  throwIO (RuntimeException s x vals)
+  throwIO $ RuntimeException s x vals Set.empty ctx
 eval _ _ (E.Channel s t) = do
   -- obtain channel ends for a fresh channel
   (chanL, chanR) <- case TK.kindOf t of K.Proper _ m _ -> chan m
@@ -339,13 +344,13 @@ eval _ _ (E.SendType _ _) =
 eval _ _ (E.ReceiveType _) =
   return $ fromJust $ Data.Map.lookup "receiveType" builtins
   {- return VRecvType -}
-eval xctx ctx (E.SectionL s e op) =
-  eval xctx ctx (E.App s (either (E.Var s) (E.DCons s) op) [B.ExpLevel e])
-eval _ ctx (E.SectionR s x op e) =
+eval xctx ctx (E.SectionL s exp op) =
+  eval xctx ctx (E.App s (either (E.Var s) (E.DCons s) op) [B.ExpLevel exp])
+eval _ ctx (E.SectionR s x op exp) =
   return $ mkClosure ctx
     [ ( [Just (E.VarPat s x)]
       , E.UnguardedRHS (E.App s (either (E.Var s) (E.DCons s) op)
-                          [B.ExpLevel (E.Var s x), B.ExpLevel e]) Nothing ) ]
+                          [B.ExpLevel (E.Var s x), B.ExpLevel exp]) Nothing ) ]
 
 -- OLD DEFINITIONS
 
