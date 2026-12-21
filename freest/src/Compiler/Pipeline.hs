@@ -51,7 +51,7 @@ validateModule sctx kctx tctx tdecls ddecls xdecls modl = do
   (kctx', kmodl) <- kindModule kctx smodl
   checkNoHOTRec (M.typeDecls kmodl)
   (kmodl', kctx'', tctx') <- typeModule kctx' tctx (inheritDecls kmodl)
-  checkNoVarsInSessionPatterns (M.definitions kmodl')
+  checkNoVarsInSessionPatterns (M.exceptionDecls kmodl') (M.definitions kmodl')
   pure (sctx', kctx'', tctx', kmodl')
   where
   inheritDecls m = m

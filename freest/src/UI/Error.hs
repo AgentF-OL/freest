@@ -132,6 +132,8 @@ data Error
       (Either K.Kind TK.KindedType)
   | HigherOrderTypeRHS Span Identifier
   | MixedSessionVarPats Span E.KindedPat E.KindedPat
+  | IllegalSessionPatWildPat Span E.KindedPat
+  | IllegalSessionPatException Span E.KindedPat
   | UnexpectedEOF Span
     -- ^ Alex ran past the end of the file with no more input to inspect —
     -- typically an unterminated string literal or block comment.
@@ -209,6 +211,8 @@ instance Located Error where
     PolymorphicTypeRecursion s _ _ _ -> s
     HigherOrderTypeRHS s _ -> s
     MixedSessionVarPats s _ _ -> s
+    IllegalSessionPatWildPat s _ -> s
+    IllegalSessionPatException s _ -> s
     UnexpectedEOF s -> s
 
   -- There should be no need to relocate an error. (At least for now...)
@@ -666,6 +670,16 @@ toMessage src = \case
     ++ "  variable pattern:\n"
     ++ snippet src vp True
     ++ "(Session and variable patterns cannot appear together in the same match)"
+  IllegalSessionPatWildPat s p -> makeError src s
+    ("Cannot use session pattern " ++ bt (getFromSpan src p)
+    ++ " here since there is a clause that uses a variable pattern or " ++ bt ("_")
+    ++ " hiding this position."
+    ++ "\nConsider using a variable pattern instead and call the input functions in the body.")
+  IllegalSessionPatException s p -> makeError src s
+    ("Cannot use session pattern " ++ bt (getFromSpan src p)
+    ++ " here since not all exceptions in these clauses from the same hierarchy of"
+    ++ " this clause's exception can have it."
+    ++ "\nConsider using a variable pattern instead and call the input functions in the body.")
   where
   -- | Explain the shape a bare, unapplied session operation must be ascribed.
   mustConsume :: String -> String -> Maybe TK.KindedType -> String

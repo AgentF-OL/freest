@@ -126,6 +126,19 @@ forceCol xctx pats val = case val of
                                     , con' == con, length ps == length vs ]
     in if null subColumns then pure val
        else VCons con <$> zipWithM (forceCol xctx) subColumns vs
+  -- recurse into exception, using the sub-patterns of the clauses that match 'ix'
+  VException ix vs ->
+    let subRows = [ ps | E.XPat _ (B.Identifier _ iX) ps <- map stripAs pats
+                       , subexception xctx ix iX, length ps <= length vs ]
+        -- the type system guarantees the session structure of a column is the same for all
+        -- clauses so subexceptions with more columns than others cannot have session patterns
+        -- in those extra columns
+        minCols = minimum (map length subRows)
+        subColumnsToForce = transpose (map (take minCols) subRows)
+        notForcedValues = drop minCols vs
+    in if null subColumnsToForce then pure val
+       else VException ix <$>
+         (zipWithM (forceCol xctx) subColumnsToForce vs >>= \forcedValues -> pure (forcedValues ++ notForcedValues))
   _ -> pure val
 
 -- | Force an external choice: receive the label, then force the continuation

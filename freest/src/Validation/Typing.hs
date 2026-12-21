@@ -8,6 +8,7 @@ This module implements FreeST's bidirectional type checking algorithm.
 module Validation.Typing
   ( TypeCtx
   , emptyTypeCtx
+  , subexception
   , synth
   , synthRHS
   , check
@@ -265,7 +266,7 @@ synth tdecls ddecls xdecls kctx tctx = \case
     checkEquivTypeCtxsCase (Right e) (tctx2 : tctxis)
     return (E.Try s e1' p e2' xs', t2, tctx2)
   E.XExp s ix -> pure -- T1 -> ... -> Tn -> T.XName ix
-    (E.XExp s ix, foldr (T.AppArrow s (K.Un s)) (T.XName s (K.ut s) ix) (lookupAllExceptionTypes xdecls ix), tctx)
+    (E.XExp s ix, foldr (T.AppArrow s (K.Un s)) (T.toException s (Right ix)) (lookupAllExceptionTypes xdecls ix), tctx)
   E.Raise s e -> do -- forall (a : 1T) -*-> a
     (e', u, tctx') <- synth tdecls ddecls xdecls kctx tctx e
     checkSubexception tdecls xdecls (Left e') u (T.Exception $ getSpan e')
