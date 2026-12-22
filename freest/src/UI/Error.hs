@@ -43,6 +43,7 @@ data Error
       Int
       K.Multiplicity Origin
       K.Multiplicity Origin
+  | SessionMultMismatch Span (Maybe TK.KindedType) TK.KindedType
   | CannotInferHigherKindedTypeApp Span K.Kind
   | CannotSatisfyKindConstraint Origin K.Kind K.Kind
   | CannotSatisfyBaseKindConstraint Origin K.BaseKind K.BaseKind
@@ -144,6 +145,7 @@ instance Located Error where
   -- source code.
   getSpan = \case
     ArrowMultMismatch s _ _ _ _ _ _ -> s
+    SessionMultMismatch s _ _ -> s
     CannotInferHigherKindedTypeApp s _ -> s
     CannotSatisfyKindConstraint o _ _ -> getSpan o
     CannotSatisfyBaseKindConstraint o _ _ -> getSpan o
@@ -328,6 +330,13 @@ toMessage src = \case
                   ++ (case xe of Left _  -> "function definition" -- should not occur
                                  Right _ -> "expression") ++ ")"
         | otherwise = ""
+  SessionMultMismatch s mtl tu -> makeError src s
+    ("Multiplicity mismatch: a session type cannot change from linear type " ++ (case mtl of
+      Just tl -> bt (unparse tl)
+      Nothing -> "message")
+    ++ " to unrestricted type " ++ bt (unparse tu) ++ ":")
+    ++ "Consider wrapping the unrestricted type inside a linear input or output (e.g. "
+    ++ bt ("!(" ++ unparse tu ++ ")") ++ ")."
   CannotInferHigherKindedTypeApp s k -> makeError src s
     "Cannot infer a higher-kinded type argument"
     ++ "The type parameter has kind " ++ bt (tidyK k) ++ ", declared at"

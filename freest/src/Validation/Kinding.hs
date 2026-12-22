@@ -137,6 +137,7 @@ synth ctx = \case
   T.AppSemi s t u -> do
     (m1, bk1, t') <- checkOperand ctx Session t
     (m2, bk2, u') <- checkOperand ctx Session u
+    when (isLin m1 && isUn m2) $ throwE $ SessionMultMismatch s (Just t') u'
     if hasSolvableVar (Proper s m1 bk1) || hasSolvableVar (Proper s m2 bk2)
       then do
         -- defer: baseKind is the meet, multiplicity the channel-conditional join.
@@ -159,7 +160,8 @@ synth ctx = \case
   T.AppQuant s p bk m aks t -> do
     aks' <- mapM (resolveQuantBinder p bk) aks
     let ctx' = Map.fromList (first Left <$> aks') `Map.union` ctx
-    (_, _, kt) <- checkOperand ctx' bk t
+    (mt, bkt, kt) <- checkOperand ctx' bk t
+    when (isUn mt && bkt <: Session) $ throwE $ SessionMultMismatch s Nothing kt
     return $ TK.AppQuant s p bk m aks' kt
   T.ForallM s m φs t -> TK.ForallM s m φs <$> synth ctx t
   -- Equations (including built-ins)
