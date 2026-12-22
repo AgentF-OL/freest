@@ -1,3 +1,4 @@
+-- Exceptions are currently always unrestricted so linear types in the payload are not allowed
 exception #MyCustomException (!Int ; Close)
 
 child : !Int ; Close -> ()

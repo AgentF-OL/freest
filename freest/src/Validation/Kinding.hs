@@ -521,7 +521,9 @@ kindModule ctx mod = do
   xdecls <- forM (Map.assocs (M.exceptionDecls mod)) (\(ix, (iX, ts)) -> do
       ts' <- forM ts (\t -> do
           when (isRecursiveDecl sccOf ix t) $ throwE $ ExceptionRecursiveDefNotAllowed (getSpan t) iX
-          synth ctx' t)
+          t' <- synth ctx' t
+          when (isRestricted t') $ throwE $ KindMismatch (getSpan ix) (ut $ getSpan ix) t'
+          return t')
       return (ix, (iX, ts')))
   sol <- solveKindConstraints
   let inferredSigs = Map.map (resolveKind sol . fst) freshSigs
